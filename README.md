@@ -69,6 +69,7 @@ These are best-case figures: nearly all queries are cache hits for 20 domains, w
 ### Caching
 - [ ] Prefetch popular domains shortly before their TTL expires
 - [ ] Serve stale answers when upstream servers can't be reached (RFC 8767)
+- [ ] Prime the root NS records into the cache at startup, so `dig +trace` works (RFC 8109)
 
 ### Security
 - [ ] Only answer local clients, so the server can't be used as an open resolver
