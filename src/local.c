@@ -9,7 +9,7 @@
 #include <arpa/inet.h>
 
 // Returns true if the name is home.arpa or a subdomain of it, ignoring case
-static bool is_local_name(const char* name) {
+static bool is_local_name(const char *name) {
     const size_t len = strlen(name);
     if (len == 9 && strcasecmp(name, "home.arpa") == 0) return true;
     if (len < 10) return false;
@@ -21,26 +21,26 @@ static bool is_local_name(const char* name) {
 
 // Writes the reverse lookup name for an IPv4 address into out, e.g. 20.0.168.192.in-addr.arpa
 // Returns -1 if out is too small
-static int ipv4_ptr_name(const uint8_t *rdata, char* out, const size_t out_size) {
+static int ipv4_ptr_name(const uint8_t *rdata, char *out, const size_t out_size) {
     const int n = snprintf(out, out_size, "%u.%u.%u.%u.in-addr.arpa", rdata[3], rdata[2], rdata[1], rdata[0]);
-    if (n < 0 || n >= (int) out_size) return -1;
+    if (n < 0 || n >= (int)out_size) return -1;
     return 0;
 }
 
 // Writes the reverse lookup name for an IPv6 address into out, one nibble per label in reverse order, ending in ip6.arpa
 // Returns -1 if out is too small
-static int ipv6_ptr_name(const uint8_t *rdata, char* out, const size_t out_size) {
+static int ipv6_ptr_name(const uint8_t *rdata, char *out, const size_t out_size) {
     int pos = 0;
     for (int i = 0; i < 16; i++) {
-        const uint8_t b = rdata[15-i];
+        const uint8_t b = rdata[15 - i];
         const uint8_t low = b & 0x0F;
         const uint8_t high = b >> 4;
         const int n = snprintf(out + pos, out_size - pos, "%x.%x.", low, high);
-        if (n < 0 || n >= (int) out_size - pos) return -1;
+        if (n < 0 || n >= (int)out_size - pos) return -1;
         pos += n;
     }
     const int n = snprintf(out + pos, out_size - pos, "ip6.arpa");
-    if (n < 0 || n >= (int) out_size - pos) return -1;
+    if (n < 0 || n >= (int)out_size - pos) return -1;
     return 0;
 }
 
@@ -48,9 +48,9 @@ static int ipv6_ptr_name(const uint8_t *rdata, char* out, const size_t out_size)
 // Returns -1 if the name or rdata is too long, or allocation fails
 int insert_record(local_records *l, const char *name, const uint16_t type, const uint16_t rdlength, const uint8_t *rdata) {
     size_t name_len = strlen(name);
-    if (name_len > 0 && name[name_len - 1] == '.') name_len--; // remove a trailing dot
+    if (name_len > 0 && name[name_len - 1] == '.') name_len--;             // remove a trailing dot
     if (name_len == 0 || name_len >= sizeof l->records[0].name) return -1; // name is too long
-    if (rdlength > sizeof l->records[0].rdata) return -1; // rdata is too long
+    if (rdlength > sizeof l->records[0].rdata) return -1;                  // rdata is too long
 
     if (l->count >= l->capacity) {
         const int status = local_records_resize(l, l->capacity ? l->capacity * 2 : 16);
@@ -94,7 +94,10 @@ local_records *local_records_create(const size_t size) {
     if (!l) return NULL;
 
     l->records = calloc(size, sizeof *l->records);
-    if (!l->records) { free(l); return NULL; }
+    if (!l->records) {
+        free(l);
+        return NULL;
+    }
     l->count = 0;
     l->capacity = size;
     return l;
@@ -102,20 +105,23 @@ local_records *local_records_create(const size_t size) {
 
 // Loads a hosts-style file into the list, adding an A or AAAA record for each name and a PTR record pointing back to it
 // Invalid lines are reported and skipped. Returns -1 if the file can't be opened
-int load_local_records(const char* path, local_records *l) {
+int load_local_records(const char *path, local_records *l) {
     FILE *f = fopen(path, "r");
-    if (!f) { perror(path); return -1; }
+    if (!f) {
+        perror(path);
+        return -1;
+    }
 
     char line[1024];
     int line_no = 0;
     while (fgets(line, sizeof line, f)) {
         line_no++;
         char *comment = strchr(line, '#');
-        if (comment) *comment = '\0';        // drop comments
+        if (comment) *comment = '\0'; // drop comments
 
         char *save;
         char *addr = strtok_r(line, " \t\r\n", &save);
-        if (!addr) continue;                 // blank line
+        if (!addr) continue; // blank line
 
         uint8_t rdata[16];
         uint16_t type;
@@ -134,8 +140,8 @@ int load_local_records(const char* path, local_records *l) {
         // Reverse lookup name for this address, e.g. 20.0.168.192.in-addr.arpa
         char ptr_name[sizeof l->records[0].name];
         const int ptr_status = type == DNS_TYPE_A
-            ? ipv4_ptr_name(rdata, ptr_name, sizeof ptr_name)
-            : ipv6_ptr_name(rdata, ptr_name, sizeof ptr_name);
+                                   ? ipv4_ptr_name(rdata, ptr_name, sizeof ptr_name)
+                                   : ipv6_ptr_name(rdata, ptr_name, sizeof ptr_name);
 
         char *name;
         while ((name = strtok_r(NULL, " \t\r\n", &save))) {
@@ -151,7 +157,6 @@ int load_local_records(const char* path, local_records *l) {
                 fprintf(stderr, "%s:%d: could not add PTR record for '%s'\n", path, line_no, name);
             }
         }
-
     }
     fclose(f);
     return 0;
@@ -196,7 +201,10 @@ local_status local_record_packet(const local_records *l, const dns_packet *q, dn
 
     if (rcode == DNS_RCODE_NXDOMAIN) return LOCAL_NXDOMAIN;
     if (record_count == 0) return LOCAL_NO_DATA;
-    if (!records) { free_dns_packet(p); return LOCAL_ERROR; }
+    if (!records) {
+        free_dns_packet(p);
+        return LOCAL_ERROR;
+    }
 
     int n = 0;
     for (size_t i = 0; i < l->count; i++) {
@@ -209,7 +217,10 @@ local_status local_record_packet(const local_records *l, const dns_packet *q, dn
             a->ttl = 300;
             a->rdlength = r->rdlength;
             a->rdata = malloc(r->rdlength);
-            if (!a->rdata) { free_dns_packet(p); return LOCAL_ERROR; }
+            if (!a->rdata) {
+                free_dns_packet(p);
+                return LOCAL_ERROR;
+            }
             memcpy(a->rdata, r->rdata, r->rdlength);
             n++;
         }

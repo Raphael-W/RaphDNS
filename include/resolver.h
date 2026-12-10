@@ -18,4 +18,4 @@ resolve_step resolver_on_response(cache *c, query **qp, dns_packet *reply, uint8
 void resolver_add_cnames(const query *q, dns_packet *reply);
 resolve_step resolver_on_timeout(cache *c, query **qp, uint8_t *out, size_t out_size, int *out_len, char *next_ip);
 
-#endif //DNS_RESOLVER_H
+#endif // DNS_RESOLVER_H

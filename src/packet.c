@@ -1,8 +1,8 @@
 #include "packet.h"
 
+#include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
-#include <arpa/inet.h>
 
 #define MAX_NAME_ENTRIES 64
 
@@ -33,33 +33,38 @@ typedef struct {
 
 // Returns the next `count` bits from the buffer in r, clearing r->ok if it runs out
 static uint32_t read_bits(bit_reader *r, const unsigned count) {
-      uint32_t value = 0;
-      for (unsigned i = 0; i < count; i++) {
-          const size_t byte = r->bit / 8;
-          const unsigned shift = 7 - r->bit % 8;
+    uint32_t value = 0;
+    for (unsigned i = 0; i < count; i++) {
+        const size_t byte = r->bit / 8;
+        const unsigned shift = 7 - r->bit % 8;
 
-          if (byte >= r->size) { r->ok = false; return 0; } // exceeded size
-          value = (value << 1) | ((r->buf[byte] >> shift) & 1);
-          r->bit++;
-      }
-      return value;
+        if (byte >= r->size) {
+            r->ok = false;
+            return 0;
+        } // exceeded size
+        value = (value << 1) | ((r->buf[byte] >> shift) & 1);
+        r->bit++;
+    }
+    return value;
 }
 
 // Writes the lowest `count` bits of value to the buffer in w, clearing w->ok if it runs out of space
 static void write_bits(bit_writer *w, const uint32_t value, const unsigned count) {
-      for (int i = (int)count - 1; i >= 0; i--) {
-          const size_t byte = w->bit / 8;
-          const unsigned shift = 7 - w->bit % 8;
-          if (byte >= w->size) { w->ok = false; return; } // exceeded size
-          if ((value >> i) & 1) {
-              w->buf[byte] |= 1u << shift;
-          }
-          else {
-              w->buf[byte] &= ~(1u << shift);
-          }
+    for (int i = (int)count - 1; i >= 0; i--) {
+        const size_t byte = w->bit / 8;
+        const unsigned shift = 7 - w->bit % 8;
+        if (byte >= w->size) {
+            w->ok = false;
+            return;
+        } // exceeded size
+        if ((value >> i) & 1) {
+            w->buf[byte] |= 1u << shift;
+        } else {
+            w->buf[byte] &= ~(1u << shift);
+        }
 
-          w->bit++;
-      }
+        w->bit++;
+    }
 }
 
 // Reads a hostname from the buffer in r into out, following any compression pointers
@@ -74,17 +79,26 @@ static void read_name(bit_reader *r, char *out, const size_t out_size) {
         if ((len & 0xC0) == 0xC0) {
             const size_t offset = ((len & 0x3F) << 8) | read_bits(r, 8);
             if (jumps == 0) resume = r->bit;
-            if (++jumps > 16) { r->ok = false; break; }
+            if (++jumps > 16) {
+                r->ok = false;
+                break;
+            }
             r->bit = offset * 8;
             continue;
         }
 
-        if (len > 63) { r->ok = false; break; }
-        if (n + len + 2 > out_size) { r->ok = false; break; }
+        if (len > 63) {
+            r->ok = false;
+            break;
+        }
+        if (n + len + 2 > out_size) {
+            r->ok = false;
+            break;
+        }
         if (n) out[n++] = '.';
 
         for (uint8_t i = 0; i < len; i++)
-            out[n++] = (char) read_bits(r, 8);
+            out[n++] = (char)read_bits(r, 8);
     }
     out[n] = '\0';
     if (jumps) r->bit = resume;
@@ -106,7 +120,8 @@ static void write_name(bit_writer *w, const char *in) {
     while (*in) {
         const size_t len = strcspn(in, ".");
         if (len == 0 || len > 63) {
-            w->ok = false; return;
+            w->ok = false;
+            return;
         }
         write_bits(w, len, 8);
         for (size_t i = 0; i < len; i++) {
@@ -139,7 +154,8 @@ static void write_compressed_name(bit_writer *w, name_table *t, const char *in) 
     while (*in) {
         const size_t len = strcspn(in, ".");
         if (len == 0 || len > 63) {
-            w->ok = false; return;
+            w->ok = false;
+            return;
         }
         const name_entry *n = find_name_occurrence(t, in);
         if (n) {
@@ -168,40 +184,40 @@ static void copy_name(bit_reader *r, bit_writer *w) {
 // Reads a record's RDATA from r into a newly allocated rec->rdata
 // Names are expanded, as compression pointers only make sense inside the original packet
 static void read_rdata(bit_reader *r, dns_record *rec) {
-    const size_t end = r->bit + (size_t) rec->rdlength * 8;
+    const size_t end = r->bit + (size_t)rec->rdlength * 8;
     uint8_t tmp[600];
     bit_writer w = {.buf = tmp, .size = sizeof tmp, .bit = 0, .ok = true};
 
     switch (rec->type) {
-        case DNS_TYPE_NS:
-        case DNS_TYPE_CNAME:
-        case DNS_TYPE_PTR:
-            copy_name(r, &w);
-            break;
+    case DNS_TYPE_NS:
+    case DNS_TYPE_CNAME:
+    case DNS_TYPE_PTR:
+        copy_name(r, &w);
+        break;
 
-        case DNS_TYPE_MX:
-            write_bits(&w, read_bits(r, 16), 16);
-            copy_name(r, &w);
-            break;
+    case DNS_TYPE_MX:
+        write_bits(&w, read_bits(r, 16), 16);
+        copy_name(r, &w);
+        break;
 
-        case DNS_TYPE_SOA:
-            copy_name(r, &w);
-            copy_name(r, &w);
-            for (int i = 0; i < 5; i++) {
-                write_bits(&w, read_bits(r, 32), 32);
-            }
-            break;
+    case DNS_TYPE_SOA:
+        copy_name(r, &w);
+        copy_name(r, &w);
+        for (int i = 0; i < 5; i++) {
+            write_bits(&w, read_bits(r, 32), 32);
+        }
+        break;
 
-        default:
-            rec->rdata = malloc(rec->rdlength);
-            if (!rec->rdata && rec->rdlength != 0) {
-                r->ok = false;
-                return;
-            }
-            for (uint16_t i = 0; i < rec->rdlength; i++) {
-                rec->rdata[i] = read_bits(r, 8);
-            }
+    default:
+        rec->rdata = malloc(rec->rdlength);
+        if (!rec->rdata && rec->rdlength != 0) {
+            r->ok = false;
             return;
+        }
+        for (uint16_t i = 0; i < rec->rdlength; i++) {
+            rec->rdata[i] = read_bits(r, 8);
+        }
+        return;
     }
 
     if (!r->ok || !w.ok || r->bit != end) {
@@ -226,20 +242,20 @@ bool record_rdata_name(const dns_record *rec, char *out, const size_t out_size) 
 }
 
 // Returns the pointer at the start of the second label in the name
-const char* strip_label(const char* name) {
+const char *strip_label(const char *name) {
     const size_t lbl_len = strcspn(name, ".");
     if (lbl_len == 0 || lbl_len > 63 || name[lbl_len] == '\0') return NULL;
 
-    const char* new_n = name + lbl_len + 1;
+    const char *new_n = name + lbl_len + 1;
     if (*new_n == '\0') return NULL;
     return new_n;
 }
 
 // Returns true if name is in the zone
-bool name_in_zone(const char* name, const char* zone) {
+bool name_in_zone(const char *name, const char *zone) {
     if (strlen(zone) == 0) return true;
 
-    const char* stripped = name;
+    const char *stripped = name;
     while (stripped != NULL) {
         if (strcasecmp(stripped, zone) == 0) return true;
         stripped = strip_label(stripped);
@@ -285,7 +301,7 @@ static dns_record *read_records(bit_reader *r, const uint16_t count) {
         return NULL;
     }
 
-    for (uint16_t i = 0; i < count && r -> ok; i++) {
+    for (uint16_t i = 0; i < count && r->ok; i++) {
         read_record(r, &records[i]);
     }
 
@@ -312,14 +328,14 @@ static void write_records(bit_writer *w, name_table *t, const dns_record *record
     }
 }
 
-//DNS PACKET HANDLING
-// Parses an entire packet buffer into p. Returns the number of bytes read, or -1 if it's malformed
-// p must be passed to free_dns_packet afterwards, even on failure
-int parse_dns_packet(const uint8_t* buf, const size_t buf_size, dns_packet *p) {
+// DNS PACKET HANDLING
+//  Parses an entire packet buffer into p. Returns the number of bytes read, or -1 if it's malformed
+//  p must be passed to free_dns_packet afterwards, even on failure
+int parse_dns_packet(const uint8_t *buf, const size_t buf_size, dns_packet *p) {
     memset(p, 0, sizeof *p); // Zero packet data
     bit_reader r = {.buf = buf, .size = buf_size, .bit = 0, .ok = true};
 
-    //HEADER
+    // HEADER
     p->id = read_bits(&r, 16);
     p->qr = read_bits(&r, 1);
     p->opcode = read_bits(&r, 4);
@@ -352,7 +368,7 @@ int parse_dns_packet(const uint8_t* buf, const size_t buf_size, dns_packet *p) {
 }
 
 // Serialises p into buf. Returns the packet's length in bytes, or -1 on failure
-int create_dns_packet(uint8_t* buf, const size_t buf_size, const dns_packet* p) {
+int create_dns_packet(uint8_t *buf, const size_t buf_size, const dns_packet *p) {
     bit_writer w = {.buf = buf, .size = buf_size, .bit = 0, .ok = true};
     name_table t = {0};
     memset(buf, 0, 12);
@@ -365,7 +381,7 @@ int create_dns_packet(uint8_t* buf, const size_t buf_size, const dns_packet* p) 
     write_bits(&w, p->tc, 1);
     write_bits(&w, p->rd, 1);
     write_bits(&w, p->ra, 1);
-    write_bits(&w, 0, 1);          // Z (reserved)
+    write_bits(&w, 0, 1); // Z (reserved)
     write_bits(&w, p->ad, 1);
     write_bits(&w, p->cd, 1);
     write_bits(&w, p->rcode, 4);
@@ -408,7 +424,7 @@ void free_dns_packet(dns_packet *p) {
 
 // PRINTING
 // Used for debugging: prints all fields in a DNS record (e.g. additional, authority)
-void print_record(const dns_record *r, char* name) {
+void print_record(const dns_record *r, char *name) {
     printf("\n%s:\n", name);
     printf("Name: %s\n", r->name);
     printf("Type: %u\n", r->type);
@@ -418,11 +434,9 @@ void print_record(const dns_record *r, char* name) {
     char ip[INET6_ADDRSTRLEN];
     if (r->type == 1 && r->rdlength == 4) { // A
         printf("Resource Data: %s\n", inet_ntop(AF_INET, r->rdata, ip, sizeof ip));
-    }
-    else if (r->type == 28 && r->rdlength == 16) { // AAAA
+    } else if (r->type == 28 && r->rdlength == 16) { // AAAA
         printf("Resource Data: %s\n", inet_ntop(AF_INET6, r->rdata, ip, sizeof ip));
-    }
-    else {
+    } else {
         printf("Resource Data: ");
         for (uint16_t i = 0; i < r->rdlength; i++)
             printf("%02x ", r->rdata[i]);

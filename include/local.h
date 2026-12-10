@@ -1,9 +1,9 @@
 #ifndef DNS_LOCAL_H
 #define DNS_LOCAL_H
 
+#include "packet.h"
 #include <stddef.h>
 #include <stdint.h>
-#include "packet.h"
 
 typedef struct {
     char name[256];
@@ -30,8 +30,8 @@ typedef enum {
 int insert_record(local_records *l, const char *name, uint16_t type, uint16_t rdlength, const uint8_t *rdata);
 local_records *local_records_create(size_t size);
 void local_records_free(local_records *l);
-int load_local_records(const char* path, local_records *l);
+int load_local_records(const char *path, local_records *l);
 int local_records_resize(local_records *l, size_t new_size);
 local_status local_record_packet(const local_records *l, const dns_packet *q, dns_packet *p);
 
-#endif //DNS_LOCAL_H
+#endif // DNS_LOCAL_H

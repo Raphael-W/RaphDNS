@@ -1,20 +1,20 @@
 #include "network.h"
-#include "packet.h"
+#include "blocklist.h"
 #include "cache.h"
 #include "helpers.h"
-#include "pending.h"
-#include "blocklist.h"
 #include "local.h"
+#include "packet.h"
+#include "pending.h"
 
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-#include <arpa/inet.h>
 #include <sys/socket.h>
-#include <poll.h>
-#include <fcntl.h>
-#include <errno.h>
+#include <unistd.h>
 
 #include "resolver.h"
 
@@ -25,19 +25,32 @@ static bool verbose = false; // Whether to log every query, which costs throughp
 // Returns the name of a DNS type, for logging
 static const char *dns_type_name(const uint16_t type) {
     switch (type) {
-    case DNS_TYPE_A:     return "A";
-    case DNS_TYPE_NS:    return "NS";
-    case DNS_TYPE_CNAME: return "CNAME";
-    case DNS_TYPE_SOA:   return "SOA";
-    case DNS_TYPE_PTR:   return "PTR";
-    case DNS_TYPE_MX:    return "MX";
-    case DNS_TYPE_TXT:   return "TXT";
-    case DNS_TYPE_AAAA:  return "AAAA";
-    case DNS_TYPE_SRV:   return "SRV";
-    case DNS_TYPE_OPT:   return "OPT";
-    case DNS_TYPE_SVCB:  return "SVCB";
-    case DNS_TYPE_HTTPS: return "HTTPS";
-    case DNS_TYPE_ANY:   return "ANY";
+    case DNS_TYPE_A:
+        return "A";
+    case DNS_TYPE_NS:
+        return "NS";
+    case DNS_TYPE_CNAME:
+        return "CNAME";
+    case DNS_TYPE_SOA:
+        return "SOA";
+    case DNS_TYPE_PTR:
+        return "PTR";
+    case DNS_TYPE_MX:
+        return "MX";
+    case DNS_TYPE_TXT:
+        return "TXT";
+    case DNS_TYPE_AAAA:
+        return "AAAA";
+    case DNS_TYPE_SRV:
+        return "SRV";
+    case DNS_TYPE_OPT:
+        return "OPT";
+    case DNS_TYPE_SVCB:
+        return "SVCB";
+    case DNS_TYPE_HTTPS:
+        return "HTTPS";
+    case DNS_TYPE_ANY:
+        return "ANY";
     default: {
         static char buf[12];
         snprintf(buf, sizeof buf, "TYPE%u", type);
@@ -49,10 +62,10 @@ static const char *dns_type_name(const uint16_t type) {
 // Formats a duration in nanoseconds into out, e.g. "28 us" or "142 ms"
 // ASCII units only, as printf width counts bytes and a multi-byte char would misalign the column
 static void format_duration(const uint64_t ns, char *out, const size_t len) {
-    if (ns < 1000)             snprintf(out, len, "%llu ns", (unsigned long long)ns);
-    else if (ns < 1000000)     snprintf(out, len, "%llu us", (unsigned long long)(ns / 1000));
-    else if (ns < 1000000000)  snprintf(out, len, "%llu ms", (unsigned long long)(ns / 1000000));
-    else                       snprintf(out, len, "%llu s",  (unsigned long long)(ns / 1000000000));
+    if (ns < 1000) snprintf(out, len, "%llu ns", (unsigned long long)ns);
+    else if (ns < 1000000) snprintf(out, len, "%llu us", (unsigned long long)(ns / 1000));
+    else if (ns < 1000000000) snprintf(out, len, "%llu ms", (unsigned long long)(ns / 1000000));
+    else snprintf(out, len, "%llu s", (unsigned long long)(ns / 1000000000));
 }
 
 // Logs the outcome of a query, if verbose, with how long it took in a fixed-width column after the timestamp
@@ -118,7 +131,7 @@ static bool make_addr(const char *ip, int port, struct sockaddr_in *out) {
 }
 
 // Returns the socket that clients send queries to, bound to 127.0.0.1:port, or -1 on failure
-static int open_listener(const int port, const char* ip) {
+static int open_listener(const int port, const char *ip) {
     const int sock = udp_socket();
     if (sock < 0) return -1;
 
@@ -149,15 +162,13 @@ static bool send_to_server(const int sock, const char *ip, const uint8_t *packet
 }
 
 // Sends SERVFAIL to the client and removes the query and any parent queries from pending
-static void fail_query(const int sock, query *q, const int rcode, const char* detail) {
+static void fail_query(const int sock, query *q, const int rcode, const char *detail) {
     // A failed child lookup fails the whole chain, up to the query the client made
     while (q->parent) {
         query *parent = q->parent;
         pending_remove(q);
         q = parent;
     }
-
-
 
     // Blocked CNAMEs also end up here, but they've already been logged
     if (rcode == DNS_RCODE_SERVFAIL) log_query(LOG_YELLOW, "Failed", &q->original, detail, now_nanos() - q->start_time);
@@ -188,8 +199,8 @@ static void expire_pending(cache *c, const int sock, const int sock_up, const ti
 static bool from_server(const struct sockaddr_in *from, const char *ip) {
     struct sockaddr_in expected;
     return make_addr(ip, 53, &expected) &&
-            from->sin_addr.s_addr == expected.sin_addr.s_addr &&
-            from->sin_port == expected.sin_port;
+           from->sin_addr.s_addr == expected.sin_addr.s_addr &&
+           from->sin_port == expected.sin_port;
 }
 
 // Returns whether any CNAME in the reply's answers points to a blocked domain
@@ -271,8 +282,8 @@ static void handle_client(int sock, int sock_up, cache *c, list *blocklist, loca
             uint8_t response[12] = {0};
             response[0] = buf[0]; // ID
             response[1] = buf[1];
-            response[2] = 0x80 | (buf[2] & 0x79); // QR=1, keeping opcode and RD
-            response[3] = 0x80 | DNS_RCODE_NOTIMP; //RA=1, plus the rcode
+            response[2] = 0x80 | (buf[2] & 0x79);  // QR=1, keeping opcode and RD
+            response[3] = 0x80 | DNS_RCODE_NOTIMP; // RA=1, plus the rcode
             sendto(sock, response, sizeof response, 0, (struct sockaddr *)&client, client_len);
 
             char detail[32];
@@ -344,22 +355,18 @@ static void handle_client(int sock, int sock_up, cache *c, list *blocklist, loca
                 response_length = write_reply(response_buf, client_limit(&packet), reply);
                 free_dns_packet(&cached);
                 if (response_length > 0) log_query(LOG_GREEN, "Answered", &packet.question, "from cache", now_nanos() - start_time);
-            }
-            else if (packet.rd == 0) {
+            } else if (packet.rd == 0) {
                 response_length = make_error(&packet, DNS_RCODE_REFUSED, response_buf, sizeof response_buf);
                 log_query(LOG_YELLOW, "Refused", &packet.question, "not cached, RD not set", now_nanos() - start_time);
-            }
-            else if (pending_find_client(&client, packet.id)) {
+            } else if (pending_find_client(&client, packet.id)) {
                 log_query(LOG_YELLOW, "Duplicate", &packet.question, "already resolving", now_nanos() - start_time);
-            }
-            else { // Not cached: start resolving
-                query new_query = {.client=client, .client_id=packet.id, .client_len=client_len, .client_limit=client_limit(&packet), .question=packet.question, .start_time=start_time};
+            } else { // Not cached: start resolving
+                query new_query = {.client = client, .client_id = packet.id, .client_len = client_len, .client_limit = client_limit(&packet), .question = packet.question, .start_time = start_time};
                 int query_id = pending_add(&new_query);
 
                 if (query_id < 0) {
                     response_length = -1;
-                }
-                else {
+                } else {
                     query *q = pending_find(query_id);
                     uint8_t out[512];
                     int out_len;
@@ -382,7 +389,6 @@ static void handle_client(int sock, int sock_up, cache *c, list *blocklist, loca
             sendto(sock, response_buf, response_length, 0, (struct sockaddr *)&client, client_len);
         }
         free_dns_packet(&packet);
-
     }
 }
 
@@ -446,11 +452,9 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, list *b
             // Log the outcome of the query
             if (reply_len <= 0) {
                 log_query(LOG_YELLOW, "Failed", &reply.question, "couldn't build reply", elapsed);
-            }
-            else if (cacheable) {
+            } else if (cacheable) {
                 log_query(LOG_GREEN, "Resolved", &reply.question, NULL, elapsed);
-            }
-            else {
+            } else {
                 char detail[16];
                 snprintf(detail, sizeof detail, "rcode %d", reply.rcode);
                 log_query(LOG_YELLOW, "Failed", &reply.question, detail, elapsed);
@@ -463,13 +467,12 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, list *b
         }
 
         free_dns_packet(&reply);
-
     }
 }
 
 // Creates both sockets, then polls them forever, handling queries, responses and timeouts
 // Returns 1 if a socket can't be opened
-int network_listen(const int port, const char* ip, list *blocklist, local_records *l_records, const bool log_queries) {
+int network_listen(const int port, const char *ip, list *blocklist, local_records *l_records, const bool log_queries) {
     verbose = log_queries;
 
     cache c = cache_create(8);
@@ -482,12 +485,14 @@ int network_listen(const int port, const char* ip, list *blocklist, local_record
     if (sock < 0) return 1;
 
     const int up_sock = open_upstream();
-    if (up_sock < 0) { close(sock); return 1; }
+    if (up_sock < 0) {
+        close(sock);
+        return 1;
+    }
 
     struct pollfd fds[2] = {
         {.fd = sock, .events = POLLIN},
-        {.fd = up_sock, .events = POLLIN}
-    };
+        {.fd = up_sock, .events = POLLIN}};
 
     printf("Listening on %s:%d\n", ip, port);
 
@@ -499,7 +504,10 @@ int network_listen(const int port, const char* ip, list *blocklist, local_record
             timeout_ms = wait > 0 ? (int)(wait * 1000) : 0;
         }
 
-        if (poll(fds, 2, timeout_ms) < 0) { perror("poll"); continue; }
+        if (poll(fds, 2, timeout_ms) < 0) {
+            perror("poll");
+            continue;
+        }
 
         if (fds[0].revents & POLLIN) handle_client(sock, up_sock, &c, blocklist, l_records);
         if (fds[1].revents & POLLIN) handle_upstream(up_sock, sock, &c, blocklist);

@@ -3,9 +3,9 @@
 #include "network.h"
 #include "packet.h"
 
+#include <arpa/inet.h>
 #include <stdlib.h>
 #include <string.h>
-#include <arpa/inet.h>
 
 #include "cache.h"
 #include "helpers.h"
@@ -14,20 +14,20 @@
 #define MAX_QUERIES 32
 
 // All 13 root servers
-static char* ROOT_HINTS[] = {
-    "198.41.0.4",           // A.ROOT-SERVERS.NET
-    "170.247.170.2",        // B.ROOT-SERVERS.NET
-    "192.33.4.12",          // C.ROOT-SERVERS.NET
-    "199.7.91.13",          // D.ROOT-SERVERS.NET
-    "192.203.230.10",       // E.ROOT-SERVERS.NET
-    "192.5.5.241",          // F.ROOT-SERVERS.NET
-    "192.112.36.4",         // G.ROOT-SERVERS.NET
-    "198.97.190.53",        // H.ROOT-SERVERS.NET
-    "192.36.148.17",        // I.ROOT-SERVERS.NET
-    "192.58.128.30",        // J.ROOT-SERVERS.NET
-    "193.0.14.129",         // K.ROOT-SERVERS.NET
-    "199.7.83.42",          // L.ROOT-SERVERS.NET
-    "202.12.27.33"          // M.ROOT-SERVERS.NET
+static char *ROOT_HINTS[] = {
+    "198.41.0.4",     // A.ROOT-SERVERS.NET
+    "170.247.170.2",  // B.ROOT-SERVERS.NET
+    "192.33.4.12",    // C.ROOT-SERVERS.NET
+    "199.7.91.13",    // D.ROOT-SERVERS.NET
+    "192.203.230.10", // E.ROOT-SERVERS.NET
+    "192.5.5.241",    // F.ROOT-SERVERS.NET
+    "192.112.36.4",   // G.ROOT-SERVERS.NET
+    "198.97.190.53",  // H.ROOT-SERVERS.NET
+    "192.36.148.17",  // I.ROOT-SERVERS.NET
+    "192.58.128.30",  // J.ROOT-SERVERS.NET
+    "193.0.14.129",   // K.ROOT-SERVERS.NET
+    "199.7.83.42",    // L.ROOT-SERVERS.NET
+    "202.12.27.33"    // M.ROOT-SERVERS.NET
 };
 
 // Shuffles count rows of row_size bytes in place, so each order is equally likely (Fisher-Yates)
@@ -89,8 +89,7 @@ static resolve_step next_query(query *q, uint8_t *out, const size_t out_size, in
     q->queries_left--;
 
     dns_record opt = {.type = DNS_TYPE_OPT, .class = EDNS_UDP_SIZE}; // For OPT, class holds the UDP size
-    const dns_packet request = {.id = q->id, .opcode = DNS_OPCODE_QUERY, .qd_count = 1, .ar_count = 1,
-                                .question = q->question, .additional = &opt};
+    const dns_packet request = {.id = q->id, .opcode = DNS_OPCODE_QUERY, .qd_count = 1, .ar_count = 1, .question = q->question, .additional = &opt};
     *out_len = create_dns_packet(out, out_size, &request);
     if (*out_len < 0) return RESOLVE_FAILED;
 
@@ -134,7 +133,10 @@ resolve_step resolver_start(cache *c, query *q, uint8_t *out, const size_t out_s
     while (zone && q->server_count == 0) {
         dns_packet p = {0};
         strncpy(lookup_q.name, zone, sizeof lookup_q.name - 1);
-        if (!cache_lookup(c, &lookup_q, &p)) { zone = strip_label(zone); continue; }
+        if (!cache_lookup(c, &lookup_q, &p)) {
+            zone = strip_label(zone);
+            continue;
+        }
 
         q->ns_count = 0;
         // NS rdata is the nameserver's name, so its address has to come from a cached A record
@@ -165,8 +167,7 @@ resolve_step resolver_start(cache *c, query *q, uint8_t *out, const size_t out_s
         memcpy(q->zone, lookup_q.name, sizeof q->zone);
         shuffle_rows(q->servers, q->server_count, INET_ADDRSTRLEN);
         shuffle_rows(q->ns_names, q->ns_count, sizeof q->ns_names[0]);
-    }
-    else { // Nothing usable cached: start from the root
+    } else { // Nothing usable cached: start from the root
         q->zone[0] = '\0';
         q->ns_count = 0;
         q->server_count = copy_roots(q->servers, MAX_SERVERS);
@@ -338,7 +339,10 @@ resolve_step resolver_on_response(cache *c, query **qp, dns_packet *reply, uint8
     // or the server is lame or trying to claim a zone it doesn't serve
     const char *referral_zone = NULL;
     for (int i = 0; i < reply->ns_count; i++) {
-        if (reply->authority[i].type == DNS_TYPE_NS) { referral_zone = reply->authority[i].name; break; }
+        if (reply->authority[i].type == DNS_TYPE_NS) {
+            referral_zone = reply->authority[i].name;
+            break;
+        }
     }
     if (!referral_zone || strcasecmp(referral_zone, q->zone) == 0 || !name_in_zone(referral_zone, q->zone)) {
         return try_next_server(c, qp, out, out_size, out_len, next_ip);

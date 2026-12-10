@@ -1,8 +1,8 @@
 #ifndef DNS_PENDING_H
 #define DNS_PENDING_H
+#include <netinet/in.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <netinet/in.h>
 
 #include "packet.h"
 
@@ -26,11 +26,11 @@ typedef struct query {
     uint16_t client_id;        // ID the client used, restored before replying
     struct sockaddr_in client; // Where to send the reply
     socklen_t client_len;
-    size_t client_limit;       // Largest UDP response the client accepts
-    dns_question question;     // Name currently being looked up
-    dns_question original;     // Name the client asked for
+    size_t client_limit;   // Largest UDP response the client accepts
+    dns_question question; // Name currently being looked up
+    dns_question original; // Name the client asked for
     time_t expires_at;
-    uint64_t start_time;       // When the client's query arrived (monotonic ns), for timing
+    uint64_t start_time; // When the client's query arrived (monotonic ns), for timing
 
     char servers[MAX_SERVERS][INET_ADDRSTRLEN];
     int server_count;
@@ -55,4 +55,4 @@ void pending_remove(query *q);
 query *pending_next_expired(time_t now);
 time_t pending_earliest(void);
 
-#endif //DNS_PENDING_H
+#endif // DNS_PENDING_H

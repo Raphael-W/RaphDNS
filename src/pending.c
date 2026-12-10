@@ -11,7 +11,7 @@ int pending_add(const query *q) {
 
     uint16_t id;
     do {
-        id = (uint16_t) arc4random_uniform(65536);
+        id = (uint16_t)arc4random_uniform(65536);
     } while (table[id % PENDING_SIZE].in_use);
 
     query *slot = &table[id % PENDING_SIZE];

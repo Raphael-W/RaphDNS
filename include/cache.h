@@ -6,16 +6,16 @@
 #include "packet.h"
 
 typedef enum {
-    TRUST_ADDITIONAL               = 0,
-    TRUST_AUTHORITY                = 1,
+    TRUST_ADDITIONAL = 0,
+    TRUST_AUTHORITY = 1,
     TRUST_ANSWER_NON_AUTHORITATIVE = 2,
-    TRUST_ANSWER_AUTHORITATIVE     = 3,
+    TRUST_ANSWER_AUTHORITATIVE = 3,
 } trust_level;
 
 typedef enum {
     KIND_POSITIVE = 0,
     KIND_NXDOMAIN = 1,
-    KIND_NO_DATA  = 2
+    KIND_NO_DATA = 2
 } record_kind;
 
 typedef struct cache_entry {
@@ -44,4 +44,4 @@ void cache_free(cache *c);
 void cache_insert(cache *c, const dns_packet *p, const char *zone);
 bool cache_lookup(cache *c, const dns_question *q, dns_packet *out);
 
-#endif //DNS_CACHE_H
+#endif // DNS_CACHE_H

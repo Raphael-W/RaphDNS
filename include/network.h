@@ -8,6 +8,6 @@
 
 #define QUERY_TIMEOUT_SECONDS 2
 
-int network_listen(int port, const char* ip, list *blocklist, local_records *l_records, bool log_queries);
+int network_listen(int port, const char *ip, list *blocklist, local_records *l_records, bool log_queries);
 
-#endif //DNS_NETWORK_H
+#endif // DNS_NETWORK_H
