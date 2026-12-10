@@ -1,271 +1,518 @@
 #include "cache.h"
 #include "helpers.h"
+#include "packet.h"
 
 #include <ctype.h>
 #include <string.h>
 
 #define MAX_LOAD_FACTOR 0.75
 #define MAX_ENTRY_COUNT 10000
+#define MAX_CNAME_REFERRALS 12
 #define TTL_MAX 86400
 
 // HASHING
 // Returns the hash of a DNS question (case-insensitive name + type + class)
 static uint64_t key_hash(const dns_question *q) {
-     uint64_t h = FNV_OFFSET;
-     // Hash hostname
-     for (const char *c = q->name; *c; c++) {
-          uint8_t lower = (uint8_t) tolower((unsigned char) *c);
-          h = fnv1a(h, &lower, 1);
-     }
+    uint64_t h = FNV_OFFSET;
+    // Hash hostname
+    for (const char *c = q->name; *c; c++) {
+        uint8_t lower = (uint8_t)tolower((unsigned char)*c);
+        h = fnv1a(h, &lower, 1);
+    }
 
-     // Hash type + class
-     const uint8_t rest[4] = {q->type >> 8, q->type & 0xFF, q->class >> 8, q->class & 0xFF};
-     return fnv1a(h, rest, sizeof rest);
-}
-
-// Returns true if two questions are equal, ignoring case in the name
-static bool questions_eq(const dns_question *a, const dns_question *b) {
-     return strcasecmp(a->name, b->name) == 0 && (a->type == b->type) && (a->class == b->class);
+    // Hash type + class
+    const uint8_t rest[4] = {q->type >> 8, q->type & 0xFF, q->class >> 8, q->class & 0xFF};
+    return fnv1a(h, rest, sizeof rest);
 }
 
 // TTL HANDLING
 // Returns the lower of the two values
 static uint32_t min_u32(const uint32_t a, const uint32_t b) {
-     return a < b ? a : b;
+    return a < b ? a : b;
 }
 
 // Reads the MINIMUM field (the last 4 bytes) from an SOA record's rdata into out
 // Returns false if the rdata is too short to be a valid SOA
 static bool soa_minimum(const dns_record *rec, uint32_t *out) {
-     if (rec->rdlength < 22) return false; // Two names (1 byte each) + 5 * 32-bit fields
-     const uint8_t *m = rec->rdata + rec->rdlength - 4;
-     *out = (uint32_t)m[0] << 24 | (uint32_t)m[1] << 16 | (uint32_t)m[2] << 8 | m[3];
-     return true;
+    if (rec->rdlength < 22) return false; // Two names (1 byte each) + 5 * 32-bit fields
+    const uint8_t *m = rec->rdata + rec->rdlength - 4;
+    *out = (uint32_t)m[0] << 24 | (uint32_t)m[1] << 16 | (uint32_t)m[2] << 8 | m[3];
+    return true;
 }
 
 // Caps each SOA record's TTL in the authority section at its MINIMUM field, as RFC 2308 requires for negative caching
-static void clamp_soa_ttls(dns_packet *p) {
-     for (int i = 0; i < p->ns_count; i++) {
-          dns_record *rec = &p->authority[i];
-          uint32_t minimum;
-          if (rec->type == DNS_TYPE_SOA && soa_minimum(rec, &minimum)) {
-               rec->ttl = min_u32(rec->ttl, minimum);
-          }
-     }
+static void clamp_soa_ttls(dns_record *r, const size_t record_count) {
+    for (size_t i = 0; i < record_count; i++) {
+        dns_record *rec = &r[i];
+        uint32_t minimum;
+        if (rec->type == DNS_TYPE_SOA && soa_minimum(rec, &minimum)) {
+            rec->ttl = min_u32(rec->ttl, minimum);
+        }
+    }
 }
 
 // Returns the smallest TTL in the packet (the record that will expire first), ignoring OPT records
 // Capped at TTL_MAX, or 0 if there are no records to check
-static uint32_t packet_min_ttl(const dns_packet *p) {
-     uint32_t min_ttl = -1;
-     // Check answer
-     for (int i = 0; i < p->an_count; i++) {
-          min_ttl = min_u32(min_ttl, p->answers[i].ttl);
-     }
+static uint32_t records_min_ttl(const dns_record *r, const size_t record_count) {
+    uint32_t min_ttl = -1;
+    for (size_t i = 0; i < record_count; i++) {
+        if (r[i].type != DNS_TYPE_OPT) {
+            min_ttl = min_u32(min_ttl, r[i].ttl);
+        }
+    }
 
-     // Authority
-     for (int i = 0; i < p->ns_count; i++) {
-          min_ttl = min_u32(min_ttl, p->authority[i].ttl);
-     }
-
-     // Additional
-     for (int i = 0; i < p->ar_count; i++) {
-          if (p->additional[i].type != DNS_TYPE_OPT) {
-               min_ttl = min_u32(min_ttl, p->additional[i].ttl);
-          }
-     }
-
-     if (min_ttl == UINT32_MAX) {min_ttl = 0;}
-     else if (min_ttl > TTL_MAX) {min_ttl = TTL_MAX;}
-     return min_ttl;
-}
-
-// Reduces the TTL of each record in the list by age seconds, stopping at 0
-// Skips OPT records, as their TTL field isn't a real TTL
-static void age_records(dns_record *recs, const uint16_t count, const uint32_t age) {
-     for (uint16_t i = 0; i < count; i++) {
-          if (recs[i].type == DNS_TYPE_OPT) continue;
-          uint32_t *ttl = &recs[i].ttl;
-          *ttl = *ttl > age ? *ttl - age: 0;
-     }
+    if (min_ttl == UINT32_MAX) {
+        min_ttl = 0;
+    } else if (min_ttl > TTL_MAX) {
+        min_ttl = TTL_MAX;
+    }
+    return min_ttl;
 }
 
 // Reduces the TTL of all the entry's records by the time since this was last done
 static void update_ttl(cache_entry *e) {
-     const time_t now = now_seconds();
-     const uint32_t age = (uint32_t)(now - e->updated_at);
-     age_records(e->packet.answers, e->packet.an_count, age);
-     age_records(e->packet.authority, e->packet.ns_count, age);
-     age_records(e->packet.additional, e->packet.ar_count, age);
-     e->updated_at = now;
+    const time_t now = now_seconds();
+    const uint32_t age = (uint32_t)(now - e->updated_at);
+
+    for (uint16_t i = 0; i < e->record_count; i++) {
+        if (e->records[i].type == DNS_TYPE_OPT) continue;
+        uint32_t *ttl = &e->records[i].ttl;
+        *ttl = *ttl > age ? *ttl - age : 0;
+    }
+
+    e->updated_at = now;
 }
 
 // Iterate over all entries and remove any that have expired
 // Returns how many records were removed
 static int sweep_expired(cache *c) {
-     int removed_count = 0;
-     time_t now = now_seconds();
-     for (size_t i = 0; i < c->bucket_count; i++) {
-          cache_entry **pp = &c->buckets[i];
-          while (*pp) {
-               cache_entry *e = *pp;
-               if (e->expires_at < now) {
-                    *pp = e->next;
-                    free_dns_packet(&e->packet);
-                    free(e);
-                    c->entry_count--;
-                    removed_count++;
-                    continue;
-               }
-               pp = &e->next;
-          }
-     }
-     return removed_count;
+    int removed_count = 0;
+    const time_t now = now_seconds();
+    for (size_t i = 0; i < c->bucket_count; i++) {
+        cache_entry **pp = &c->buckets[i];
+        while (*pp) {
+            cache_entry *e = *pp;
+            if (e->expires_at < now) {
+                *pp = e->next;
+                free_records(e->records, e->record_count);
+                free(e);
+                c->entry_count--;
+                removed_count++;
+                continue;
+            }
+            pp = &e->next;
+        }
+    }
+    return removed_count;
 }
 
 // Remove the `count` of entries that next about to expire
-static void remove_next_expired(cache *c, int count) {
-     cache_entry *soon_to_expire[count];
-     int arr_count = 0;
-     for (size_t i = 0; i < c->bucket_count; i++) {
-          cache_entry *e = c->buckets[i];
-          while (e) {
-               cache_entry *next = e->next;
-               if (arr_count < count || e->expires_at < (soon_to_expire[arr_count - 1]->expires_at)) {
-                    int j = (arr_count < count) ? arr_count++ : count - 1;
-                    while (j > 0 && soon_to_expire[j - 1]->expires_at > e->expires_at) {
-                         soon_to_expire[j] = soon_to_expire[j - 1];
-                         j--;
-                    }
-                    soon_to_expire[j] = e;
-               }
-               e = next;
-          }
-     }
+static void remove_next_expired(cache *c, const int count) {
+    cache_entry *soon_to_expire[count];
+    int arr_count = 0;
+    for (size_t i = 0; i < c->bucket_count; i++) {
+        cache_entry *e = c->buckets[i];
+        while (e) {
+            cache_entry *next = e->next;
+            if (arr_count < count || e->expires_at < (soon_to_expire[arr_count - 1]->expires_at)) {
+                int j = (arr_count < count) ? arr_count++ : count - 1;
+                while (j > 0 && soon_to_expire[j - 1]->expires_at > e->expires_at) {
+                    soon_to_expire[j] = soon_to_expire[j - 1];
+                    j--;
+                }
+                soon_to_expire[j] = e;
+            }
+            e = next;
+        }
+    }
 
-     for (int i = 0; i < arr_count; i++) {
-          cache_entry **pp = &c->buckets[soon_to_expire[i]->hash % c->bucket_count];
-          while (*pp) {
-               cache_entry *e = *pp;
-               if (e == soon_to_expire[i]) {
-                    *pp = e->next;
-                    free_dns_packet(&e->packet);
-                    free(e);
-                    c->entry_count--;
-                    break;
-               }
-               pp = &e->next;
-          }
-     }
+    for (int i = 0; i < arr_count; i++) {
+        cache_entry **pp = &c->buckets[soon_to_expire[i]->hash % c->bucket_count];
+        while (*pp) {
+            cache_entry *e = *pp;
+            if (e == soon_to_expire[i]) {
+                *pp = e->next;
+                free_records(e->records, e->record_count);
+                free(e);
+                c->entry_count--;
+                break;
+            }
+            pp = &e->next;
+        }
+    }
+}
+
+// Returns the cached packet that answers the question, or NULL if there isn't one
+// Removes any expired entries it finds along the way
+static const cache_entry *cache_entry_lookup(cache *c, const dns_question *q) {
+    const uint64_t hash = key_hash(q);
+    cache_entry **pp = &c->buckets[hash % c->bucket_count];
+    while (*pp) {
+        cache_entry *e = *pp;
+        if (e->expires_at < now_seconds()) {
+            *pp = e->next;
+            free_records(e->records, e->record_count);
+            free(e);
+            c->entry_count--;
+            continue;
+        }
+        if (e->hash == hash && strcasecmp(q->name, e->name) == 0 && (q->type == e->type) && (q->class == e->class)) {
+            update_ttl(e);
+            return e;
+        }
+        pp = &e->next;
+    }
+    return NULL;
+}
+
+// Takes ownership of p and adds it to the cache, growing the cache if it's too full
+// p is freed instead if it can't be cached
+static void cache_entry_insert(cache *c, const dns_question *q, dns_record *r, const size_t record_count, const trust_level trust, const record_kind kind) {
+    const uint64_t hash = key_hash(q);
+    const uint32_t ttl = records_min_ttl(r, record_count);
+
+    if (ttl == 0) {
+        free_records(r, record_count);
+        return;
+    } // Not cacheable
+
+    // If MAX ENTRY COUNT hit, first try sweeping expired records, then delete soon-to-expire records
+    if (c->entry_count >= MAX_ENTRY_COUNT) {
+        if (sweep_expired(c) < 100) { remove_next_expired(c, 100); }
+    }
+
+    cache_entry *e = malloc(sizeof *e);
+    if (!e) {
+        free_records(r, record_count);
+        return;
+    } // Error allocating memory
+
+    const time_t now = now_seconds();
+    e->hash = hash;
+    e->expires_at = now + ttl;
+    e->updated_at = now;
+    strncpy(e->name, q->name, sizeof q->name);
+    e->type = q->type;
+    e->class = q->class;
+    e->records = r;
+    e->record_count = record_count;
+
+    e->trust = trust;
+    e->kind = kind;
+
+    cache_entry *lookup = (cache_entry *)cache_entry_lookup(c, q);
+    if (lookup) {
+        if (lookup->trust > trust) {
+            free(e);
+            free_records(r, record_count);
+            return;
+        }
+        if (lookup->trust == trust && lookup->trust == TRUST_AUTHORITY && q->type == DNS_TYPE_NS) {
+            free(e);
+            free_records(r, record_count);
+            return;
+        }
+
+        // Swap the new contents into the existing entry, keeping its place in the chain
+        free_records(lookup->records, lookup->record_count);
+        e->next = lookup->next;
+        *lookup = *e;
+        free(e);
+        return;
+    }
+
+    cache_entry **head = &c->buckets[hash % c->bucket_count];
+    e->next = *head;
+    *head = e;
+    c->entry_count++;
+
+    // Check whether an expired entry sweep is enough to lower the load factor first
+    double load_factor = (double)c->entry_count / (double)c->bucket_count;
+    if (load_factor >= MAX_LOAD_FACTOR) { sweep_expired(c); }
+
+    load_factor = (double)c->entry_count / (double)c->bucket_count;
+    if (load_factor >= MAX_LOAD_FACTOR) {
+        const size_t new_size = c->bucket_count * 2;
+        resize_cache(c, new_size);
+    }
+}
+
+static int copy_record(dns_record *dest, const dns_record *src) {
+    *dest = *src;
+    if (src->rdlength == 0) {
+        dest->rdata = NULL;
+        return 0;
+    }
+    uint8_t *new_rdata = malloc(src->rdlength);
+    if (!new_rdata) { return -1; }
+    dest->rdata = new_rdata;
+    memcpy(new_rdata, src->rdata, src->rdlength);
+    return 0;
+}
+
+static bool record_matches_key(const dns_record *r, const dns_question *q) {
+    return strcasecmp(r->name, q->name) == 0 && q->type == r->type && q->class == r->class;
+}
+
+static void insert_section(cache *c, const dns_packet *p, const dns_record *r, const size_t count, const trust_level trust, const char *zone) {
+    if (count == 0) return;
+    bool used[count];
+    memset(used, 0, sizeof used);
+    for (;;) {
+        // Find first unused record
+        dns_question rrset_q = {0};
+        size_t i;
+        for (i = 0; i < count; i++) {
+            if (used[i]) continue;
+            if (trust == TRUST_ADDITIONAL && !is_glue(p, &r[i])) continue;
+            if (!name_in_zone(r[i].name, zone)) continue;
+            strncpy(rrset_q.name, r[i].name, sizeof r[i].name);
+            rrset_q.type = r[i].type;
+            rrset_q.class = r[i].class;
+            break;
+        }
+        if (i == count) return;
+
+        // Count records with same key
+        uint32_t min_ttl = -1; // Unsigned -1 becomes biggest possible value
+        size_t record_count = 0;
+        for (size_t j = i; j < count; j++) {
+            if (used[j]) continue;
+            if (record_matches_key(&r[j], &rrset_q)) {
+                min_ttl = min_u32(min_ttl, r[j].ttl);
+                record_count++;
+            }
+        }
+
+        dns_record *rrset = calloc(record_count, sizeof *rrset);
+        if (!rrset) return;
+
+        int n = 0;
+        for (size_t j = i; j < count; j++) {
+            if (used[j]) continue;
+            if (record_matches_key(&r[j], &rrset_q)) {
+                if (copy_record(rrset + n, &r[j]) < 0) {
+                    free_records(rrset, n);
+                    return;
+                }
+                (rrset + n)->ttl = min_ttl;
+                n++;
+                used[j] = true;
+            }
+        }
+        cache_entry_insert(c, &rrset_q, rrset, record_count, trust, KIND_POSITIVE);
+    }
+}
+
+// Follows the CNAME chain in the answers starting from name, writing the name at the end of it into out
+static void follow_cname_chain(const char *name, const dns_record *a, const size_t an_count, char *out, const size_t out_size) {
+    strncpy(out, name, out_size - 1);
+    out[out_size - 1] = '\0';
+
+    for (size_t steps = 0; steps < an_count; steps++) {
+        bool new_name_found = false;
+        for (size_t i = 0; i < an_count; i++) {
+            if (a[i].type == DNS_TYPE_CNAME && strcasecmp(a[i].name, out) == 0) {
+                new_name_found = record_rdata_name(&a[i], out, out_size);
+                break;
+            }
+        }
+        if (!new_name_found) return;
+    }
 }
 
 // MAIN
 // Returns an empty cache with `bucket_count` buckets, or with 0 buckets if allocation fails
 cache cache_create(const size_t bucket_count) {
-     cache new_cache = {0};
-     new_cache.buckets = calloc(bucket_count, sizeof *new_cache.buckets);
-     new_cache.bucket_count = bucket_count;
+    cache new_cache = {0};
+    new_cache.buckets = calloc(bucket_count, sizeof *new_cache.buckets);
+    new_cache.bucket_count = bucket_count;
 
-     if (!new_cache.buckets) { new_cache.bucket_count = 0; }
-     return new_cache;
+    if (!new_cache.buckets) { new_cache.bucket_count = 0; }
+    return new_cache;
 }
 
 // Resizes the cache and moves all existing entries to their new buckets
 // Leaves the cache unchanged if allocation fails
 void resize_cache(cache *c, const size_t new_count) {
-     cache_entry **new_buckets = calloc(new_count, sizeof *new_buckets);
-     if (!new_buckets) return;
+    cache_entry **new_buckets = calloc(new_count, sizeof *new_buckets);
+    if (!new_buckets) return;
 
-     for (size_t i = 0; i < c->bucket_count; i++) {
-          cache_entry *e = c->buckets[i];
-          while (e) {
-               cache_entry *next = e->next;
-               cache_entry **head = &new_buckets[e->hash % new_count];
-               e->next = *head;
-               *head = e;
-               e = next;
-          }
-     }
-     free(c->buckets);
-     c->buckets = new_buckets;
-     c->bucket_count = new_count;
+    for (size_t i = 0; i < c->bucket_count; i++) {
+        cache_entry *e = c->buckets[i];
+        while (e) {
+            cache_entry *next = e->next;
+            cache_entry **head = &new_buckets[e->hash % new_count];
+            e->next = *head;
+            *head = e;
+            e = next;
+        }
+    }
+    free(c->buckets);
+    c->buckets = new_buckets;
+    c->bucket_count = new_count;
 }
 
 // Frees every entry in the cache and its bucket array, leaving it empty
 void cache_free(cache *c) {
-     for (size_t i = 0; i < c->bucket_count; i++) {
-          cache_entry *e = c->buckets[i];
-          while (e) {
-               cache_entry *next = e->next;
-               free_dns_packet(&e->packet);
-               free(e);
-               e = next;
-          }
-     }
-     free(c->buckets);
-     c->buckets = NULL;
-     c->bucket_count = 0;
-     c->entry_count = 0;
+    for (size_t i = 0; i < c->bucket_count; i++) {
+        cache_entry *e = c->buckets[i];
+        while (e) {
+            cache_entry *next = e->next;
+            free_records(e->records, e->record_count);
+            free(e);
+            e = next;
+        }
+    }
+    free(c->buckets);
+    c->buckets = NULL;
+    c->bucket_count = 0;
+    c->entry_count = 0;
 }
 
-// Takes ownership of p and adds it to the cache, growing the cache if it's too full
-// p is freed instead if it can't be cached
-void cache_insert(cache *c, dns_packet p) {
-     clamp_soa_ttls(&p);
-     const uint64_t hash = key_hash(&p.question);
-     const uint32_t ttl = packet_min_ttl(&p);
+void cache_insert(cache *c, const dns_packet *p, const char *zone) {
+    char cache_under[256];
+    follow_cname_chain(p->question.name, p->answers, p->an_count, cache_under, sizeof cache_under);
 
-     if (ttl == 0) { free_dns_packet(&p); return; } // Not cacheable
+    size_t actual_an_count = 0;
+    for (int i = 0; i < p->an_count; i++) {
+        if (p->answers[i].type == p->question.type && strcasecmp(cache_under, p->answers[i].name) == 0) {
+            actual_an_count++;
+        }
+    }
 
-     // If MAX ENTRY COUNT hit, first try sweeping expired records, then delete soon-to-expire records
-     if (c->entry_count >= MAX_ENTRY_COUNT) {
-          if (sweep_expired(c) < 100) { remove_next_expired(c, 100); }
-     }
+    const dns_record *soa = NULL;
+    for (int i = 0; i < p->ns_count; i++) {
+        // Out-of-zone SOAs are skipped, so a server can't make other zones' names look negative
+        if (p->authority[i].type == DNS_TYPE_SOA && name_in_zone(p->authority[i].name, zone)) {
+            soa = &p->authority[i];
+            break;
+        }
+    }
 
-     cache_entry *e = malloc(sizeof *e);
-     if (!e) { free_dns_packet(&p); return; } // Error allocating memory
+    const bool nxdomain = p->rcode == DNS_RCODE_NXDOMAIN;
+    const bool no_data = p->rcode == DNS_RCODE_NOERROR && actual_an_count == 0;
 
-     const time_t now = now_seconds();
-     e->hash = hash;
-     e->expires_at = now + ttl;
-     e->updated_at = now;
-     e->packet = p;
+    // A negative reply needs an SOA, as its TTL is the only way to know how long to cache it for
+    if ((nxdomain || no_data) && soa) {
+        dns_record *soa_copy = malloc(sizeof *soa_copy);
+        if (soa_copy && copy_record(soa_copy, soa) == 0) {
+            clamp_soa_ttls(soa_copy, 1);
 
-     cache_entry **head = &c->buckets[hash % c->bucket_count];
-     e->next = *head;
-     *head = e;
-     c->entry_count++;
+            dns_question key = {.type = nxdomain ? 0 : p->question.type, .class = p->question.class};
+            strncpy(key.name, cache_under, sizeof key.name - 1);
+            cache_entry_insert(c, &key, soa_copy, 1, p->aa ? TRUST_ANSWER_AUTHORITATIVE : TRUST_ANSWER_NON_AUTHORITATIVE, nxdomain ? KIND_NXDOMAIN : KIND_NO_DATA);
+        } else free(soa_copy);
+    }
 
-     // Check whether an expired entry sweep is enough to lower the load factor first
-     double load_factor = (double)c->entry_count / (double)c->bucket_count;
-     if (load_factor >= MAX_LOAD_FACTOR) { sweep_expired(c); }
-
-     load_factor = (double)c->entry_count / (double)c->bucket_count;
-     if (load_factor >= MAX_LOAD_FACTOR) {
-          const size_t new_size = c->bucket_count * 2;
-          resize_cache(c, new_size);
-     }
+    insert_section(c, p, p->answers, p->an_count, p->aa ? TRUST_ANSWER_AUTHORITATIVE : TRUST_ANSWER_NON_AUTHORITATIVE, zone);
+    insert_section(c, p, p->authority, p->ns_count, TRUST_AUTHORITY, zone);
+    insert_section(c, p, p->additional, p->ar_count, TRUST_ADDITIONAL, zone);
 }
 
-// Returns the cached packet that answers the question, or NULL if there isn't one
-// Removes any expired entries it finds along the way
-const dns_packet *cache_lookup(cache *c, const dns_question *q) {
-     const uint64_t hash = key_hash(q);
-     cache_entry **pp = &c->buckets[hash % c->bucket_count];
-     while (*pp) {
-          cache_entry *e = *pp;
-          if (e->expires_at < now_seconds()) {
-               *pp = e->next;
-               free_dns_packet(&e->packet);
-               free(e);
-               c->entry_count--;
-               continue;
-          }
-          if (e->hash == hash && questions_eq(&e->packet.question, q)) {
-               update_ttl(e);
-               return &e->packet;
-          }
-          pp = &e->next;
-     }
-     return NULL;
+bool cache_lookup(cache *c, const dns_question *q, dns_packet *out) {
+    dns_question cname_q = {.type = DNS_TYPE_CNAME, .class = q->class};
+    strncpy(cname_q.name, q->name, sizeof q->name);
+    size_t cname_count = 0;
+    out->answers = NULL;
+
+    if (q->type != DNS_TYPE_CNAME) { // Follow CNAME chain
+        // First pass only counts the chain, so answers can be allocated at the right size
+        const cache_entry *cname = cache_entry_lookup(c, &cname_q);
+        int cname_referrals_left = MAX_CNAME_REFERRALS;
+        while (cname && cname_referrals_left > 0) {
+            if (cname && cname->kind != KIND_POSITIVE) {
+                cname = NULL;
+                break;
+            }
+            record_rdata_name(cname->records, cname_q.name, sizeof cname_q.name);
+            cname = cache_entry_lookup(c, &cname_q);
+            cname_referrals_left--;
+        }
+        if (cname) return false; // Chain too long, or loops
+
+        cname_count = MAX_CNAME_REFERRALS - cname_referrals_left;
+        if (cname_count > 0) { // calloc(0) may return NULL without failing
+            out->answers = calloc(cname_count, sizeof *out->answers);
+            if (!out->answers) return false;
+        }
+        strncpy(cname_q.name, q->name, sizeof q->name);
+        cname = cache_entry_lookup(c, &cname_q);
+        size_t n = 0;
+        while (cname) {
+            if (cname && cname->kind != KIND_POSITIVE) {
+                cname = NULL;
+                break;
+            }
+            if (copy_record(out->answers + n, cname->records) < 0) {
+                free_records(out->answers, n);
+                out->answers = NULL;
+                return false;
+            }
+            record_rdata_name(cname->records, cname_q.name, sizeof cname_q.name);
+            cname = cache_entry_lookup(c, &cname_q);
+            n++;
+        }
+
+        cname_q.type = q->type;
+    }
+
+    const cache_entry *result = cache_entry_lookup(c, &cname_q);
+    if (!result) { // NXDOMAIN entries are stored under type 0, as they apply to every type
+        dns_question nx_q = cname_q;
+        nx_q.type = 0;
+        result = cache_entry_lookup(c, &nx_q);
+    }
+    if (!result) {
+        free_records(out->answers, cname_count);
+        out->answers = NULL;
+        return false;
+    }
+
+    if (result->kind == KIND_POSITIVE) { // Cache hit
+        // Temporary pointer, so the CNAMEs can still be freed if realloc fails
+        dns_record *answers = realloc(out->answers, sizeof *answers * (cname_count + result->record_count));
+        if (!answers) {
+            free_records(out->answers, cname_count);
+            out->answers = NULL;
+            return false;
+        }
+        out->answers = answers;
+
+        for (size_t i = 0; i < result->record_count; i++) {
+            if (copy_record(out->answers + cname_count + i, result->records + i) < 0) {
+                free_records(out->answers, cname_count + i);
+                out->answers = NULL;
+                return false;
+            }
+        }
+        out->an_count = result->record_count + cname_count;
+        return true;
+    }
+
+    if (result->kind == KIND_NO_DATA || result->kind == KIND_NXDOMAIN) {
+        out->rcode = result->kind == KIND_NO_DATA ? DNS_RCODE_NOERROR : DNS_RCODE_NXDOMAIN;
+
+        out->authority = calloc(result->record_count, sizeof *out->authority);
+        if (!out->authority) {
+            free_records(out->answers, cname_count);
+            out->answers = NULL;
+            return false;
+        }
+        for (size_t i = 0; i < result->record_count; i++) {
+            if (copy_record(out->authority + i, result->records + i) < 0) {
+                free_records(out->authority, i);
+                free_records(out->answers, cname_count);
+                out->authority = out->answers = NULL;
+                return false;
+            }
+        }
+        out->an_count = cname_count;
+        out->ns_count = result->record_count;
+        return true;
+    }
+
+    free_records(out->answers, cname_count);
+    out->answers = NULL;
+    return false;
 }

@@ -67,12 +67,10 @@ These are best-case figures: nearly all queries are cache hits for 20 domains, w
 ## Roadmap
 
 ### Caching
-- [ ] Cache individual records rather than whole packets
 - [ ] Prefetch popular domains shortly before their TTL expires
 - [ ] Serve stale answers when upstream servers can't be reached (RFC 8767)
 
 ### Security
-- [ ] Perform bailiwick checks, only accepting records within the zone the answering server is responsible for
 - [ ] Only answer local clients, so the server can't be used as an open resolver
 - [ ] Randomise the source port of each upstream query, adding up to 16 bits of entropy against Kaminsky-style cache poisoning
 - [ ] Perform 0x20 case randomisation on upstream queries
@@ -82,13 +80,6 @@ These are best-case figures: nearly all queries are cache hits for 20 domains, w
 - [ ] Implement TCP fallback
 - [ ] Implement IPv6 support
 - [ ] Implement QNAME minimisation, sending each server only as much of the name as it needs (RFC 9156)
-
-## Notes
-- Now that duplicate queries are dropped (and logged), it has raised a significant issue: clients are retrying their requests because of how long the server takes to respond.
-- The underlying issue here is that responses are cached all together. This means that only the exact question hits the cache - everything else starts again from root nameservers.
-- By storing response records individually, the server wouldn't have to do as much work.
-- From a cold start, resolving `www.google.com` starts from root and resolves down: `root` -> `com` -> `google.com` -> `www.google.com`. A request for `google.com` should then be instant since it was already resolved once before, but instead, resolving has to start again from `root`. In one test, this second resolve took 6 seconds.
-- As a side effect, the server gets flooded with repeat retries from clients, assuming their initial request was lost. "No server could possibly take this long, something must be wrong".
 
 ## Credits
 

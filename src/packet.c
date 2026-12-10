@@ -225,6 +225,41 @@ bool record_rdata_name(const dns_record *rec, char *out, const size_t out_size) 
     return r.ok;
 }
 
+// Returns the pointer at the start of the second label in the name
+const char* strip_label(const char* name) {
+    const size_t lbl_len = strcspn(name, ".");
+    if (lbl_len == 0 || lbl_len > 63 || name[lbl_len] == '\0') return NULL;
+
+    const char* new_n = name + lbl_len + 1;
+    if (*new_n == '\0') return NULL;
+    return new_n;
+}
+
+// Returns true if name is in the zone
+bool name_in_zone(const char* name, const char* zone) {
+    if (strlen(zone) == 0) return true;
+
+    const char* stripped = name;
+    while (stripped != NULL) {
+        if (strcasecmp(stripped, zone) == 0) return true;
+        stripped = strip_label(stripped);
+    }
+    return false;
+}
+
+// Returns true if rec is an A or AAAA record for one of the nameservers named by the packet's authority NS records
+bool is_glue(const dns_packet *p, const dns_record *rec) {
+    if (rec->type != DNS_TYPE_A && rec->type != DNS_TYPE_AAAA) return false;
+
+    for (int i = 0; i < p->ns_count; i++) {
+        char ns_name[256];
+        if (p->authority[i].type != DNS_TYPE_NS) continue;
+        if (!record_rdata_name(&p->authority[i], ns_name, sizeof ns_name)) continue;
+        if (strcasecmp(rec->name, ns_name) == 0) return true;
+    }
+    return false;
+}
+
 // Reads a single record from r into rec
 static void read_record(bit_reader *r, dns_record *rec) {
     read_name(r, rec->name, sizeof rec->name);
@@ -353,7 +388,7 @@ int create_dns_packet(uint8_t* buf, const size_t buf_size, const dns_packet* p) 
 }
 
 // Frees a list of records and their rdata
-static void free_records(dns_record *records, const uint16_t count) {
+void free_records(dns_record *records, const uint16_t count) {
     if (!records) return;
     for (uint16_t i = 0; i < count; i++) {
         free(records[i].rdata);

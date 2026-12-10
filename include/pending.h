@@ -42,6 +42,7 @@ typedef struct query {
     char ns_names[MAX_NS_NAMES][256];
     int ns_count;
     int ns_current;
+    char zone[256];
 
     saved_cname cnames[MAX_CNAMES];
     int cname_count;

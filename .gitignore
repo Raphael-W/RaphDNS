@@ -3,12 +3,18 @@ cmake-build-*/
 build/
 *.o
 /dns
+.cache/
 
 # IDE
 .idea/
+.zed/
 
 # macOS
 .DS_Store
 
 # Project Specific
 local_records.txt
+
+# Temp Files
+*.md
+!README.md

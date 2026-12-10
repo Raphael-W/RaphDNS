@@ -175,6 +175,25 @@ static void test_rejects_inflated_record_count(void) {
     free_dns_packet(&p);
 }
 
+// NAMES
+static void test_strip_label(void) {
+    const char *parent = strip_label("www.example.com");
+    CHECK(parent && strcmp(parent, "example.com") == 0);
+    CHECK(strip_label("com") == NULL); // Nothing left above a single label
+    CHECK(strip_label("") == NULL);
+    CHECK(strip_label(".com") == NULL); // Empty label
+}
+
+static void test_name_in_zone(void) {
+    CHECK(name_in_zone("www.example.com", "example.com"));
+    CHECK(name_in_zone("example.com", "example.com")); // A zone's apex is inside it
+    CHECK(name_in_zone("WWW.Example.COM", "example.com"));
+    CHECK(name_in_zone("anything.org", "")); // Everything is inside the root
+    CHECK(!name_in_zone("notexample.com", "example.com")); // Whole labels only
+    CHECK(!name_in_zone("example.com", "www.example.com"));
+    CHECK(!name_in_zone("example.org", "example.com"));
+}
+
 int main(void) {
     RUN(test_parse_query);
     RUN(test_parse_compressed_answer);
@@ -187,6 +206,9 @@ int main(void) {
     RUN(test_rejects_truncated_question);
     RUN(test_rejects_compression_loop);
     RUN(test_rejects_inflated_record_count);
+
+    RUN(test_strip_label);
+    RUN(test_name_in_zone);
 
     printf("\n%d/%d checks passed\n", checks - failures, checks);
     return failures ? 1 : 0;

@@ -82,10 +82,14 @@ typedef struct {
 } dns_packet;
 
 bool record_rdata_name(const dns_record *rec, char *out, size_t out_size);
+const char* strip_label(const char* name);
+bool name_in_zone(const char* name, const char* zone);
+bool is_glue(const dns_packet *p, const dns_record *rec);
 int name_to_wire(const char *name, uint8_t *out, size_t out_size);
 int parse_dns_packet(const uint8_t* buf, size_t buf_size, dns_packet *p);
 int create_dns_packet(uint8_t* buf, size_t buf_size, const dns_packet* p);
 void free_dns_packet(dns_packet *p);
+void free_records(dns_record *records, uint16_t count);
 
 // PRINTING
 void print_dns_packet(const dns_packet *p);

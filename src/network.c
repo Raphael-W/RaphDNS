@@ -62,7 +62,8 @@ static void log_query(const char *colour, const char *status, const dns_question
     if (!verbose) return;
     const char *type = question ? dns_type_name(question->type) : "-";
     const char *name = question ? question->name : "";
-    const char *separator = question && detail ? " " : "";
+    // Details beside a question are bracketed, e.g. "example.com (from cache)"
+    const bool bracket = question && detail;
 
     char timestamp[32];
     log_timestamp(timestamp, sizeof timestamp);
@@ -73,7 +74,8 @@ static void log_query(const char *colour, const char *status, const dns_question
     char prefix[64];
     snprintf(prefix, sizeof prefix, "%s%6s  ", timestamp, dur);
 
-    log_message(prefix, colour, "%-9s %-7s %s%s%s", status, type, name, separator, detail ? detail : "");
+    log_message(prefix, colour, "%-9s %-7s %s%s%s%s", status, type, name,
+                bracket ? " (" : "", detail ? detail : "", bracket ? ")" : "");
 }
 
 // Writes an error response to the query into out, with the given rcode
@@ -147,7 +149,7 @@ static bool send_to_server(const int sock, const char *ip, const uint8_t *packet
 }
 
 // Sends SERVFAIL to the client and removes the query and any parent queries from pending
-static void fail_query(const int sock, query *q, const int rcode) {
+static void fail_query(const int sock, query *q, const int rcode, const char* detail) {
     // A failed child lookup fails the whole chain, up to the query the client made
     while (q->parent) {
         query *parent = q->parent;
@@ -155,8 +157,10 @@ static void fail_query(const int sock, query *q, const int rcode) {
         q = parent;
     }
 
+
+
     // Blocked CNAMEs also end up here, but they've already been logged
-    if (rcode == DNS_RCODE_SERVFAIL) log_query(LOG_YELLOW, "Failed", &q->original, NULL, now_nanos() - q->start_time);
+    if (rcode == DNS_RCODE_SERVFAIL) log_query(LOG_YELLOW, "Failed", &q->original, detail, now_nanos() - q->start_time);
 
     uint8_t buf[BUF_SIZE];
     const dns_packet p = {.id = q->client_id, .rd = 1, .qd_count = 1, .question = q->original};
@@ -166,16 +170,16 @@ static void fail_query(const int sock, query *q, const int rcode) {
 }
 
 // Retries each timed out query on its next server, failing it if that isn't possible
-static void expire_pending(const int sock, const int sock_up, const time_t now) {
+static void expire_pending(cache *c, const int sock, const int sock_up, const time_t now) {
     query *q;
     while ((q = pending_next_expired(now))) {
         uint8_t out[512];
         int out_len;
         char next_ip[INET_ADDRSTRLEN];
 
-        if (resolver_on_timeout(&q, out, sizeof out, &out_len, next_ip) != RESOLVE_SEND ||
+        if (resolver_on_timeout(c, &q, out, sizeof out, &out_len, next_ip) != RESOLVE_SEND ||
             !send_to_server(sock_up, next_ip, out, out_len)) {
-            fail_query(sock, q, DNS_RCODE_SERVFAIL);
+            fail_query(sock, q, DNS_RCODE_SERVFAIL, "timed out");
         }
     }
 }
@@ -311,15 +315,16 @@ static void handle_client(int sock, int sock_up, cache *c, list *blocklist, loca
         else { // Valid request
             dns_packet local_reply = {0};
             const local_status status = local_record_packet(l_records, &packet, &local_reply);
-            const dns_packet *cached = cache_lookup(c, &packet.question);
+
+            dns_packet cached = {0};
 
             if (status > LOCAL_NOT_FOUND) {
                 response_length = write_reply(response_buf, client_limit(&packet), local_reply);
                 free_dns_packet(&local_reply);
                 if (response_length > 0) {
                     if (status == LOCAL_ANSWER) log_query(LOG_GREEN, "Local", &packet.question, NULL, now_nanos() - start_time);
-                    if (status == LOCAL_NO_DATA) log_query(LOG_YELLOW, "Local", &packet.question, "(no records of this type)", now_nanos() - start_time);
-                    if (status == LOCAL_NXDOMAIN) log_query(LOG_YELLOW, "Local", &packet.question, "(no such local name)", now_nanos() - start_time);
+                    if (status == LOCAL_NO_DATA) log_query(LOG_YELLOW, "Local", &packet.question, "no records of this type", now_nanos() - start_time);
+                    if (status == LOCAL_NXDOMAIN) log_query(LOG_YELLOW, "Local", &packet.question, "no such local name", now_nanos() - start_time);
                 }
             }
 
@@ -327,21 +332,25 @@ static void handle_client(int sock, int sock_up, cache *c, list *blocklist, loca
                 response_length = -1;
             }
 
-            else if (cached) { // Cache exists
-                dns_packet reply = *cached;
+            else if (cache_lookup(c, &packet.question, &cached)) { // Cache exists
+                dns_packet reply = cached;
+                reply.qr = 1;
                 reply.id = packet.id;
                 reply.question = packet.question;
+                reply.qd_count = 1;
                 reply.rd = packet.rd;
+                reply.ra = 1;
                 reply.aa = 0;
                 response_length = write_reply(response_buf, client_limit(&packet), reply);
-                if (response_length > 0) log_query(LOG_GREEN, "Answered", &packet.question, "(from cache)", now_nanos() - start_time);
+                free_dns_packet(&cached);
+                if (response_length > 0) log_query(LOG_GREEN, "Answered", &packet.question, "from cache", now_nanos() - start_time);
             }
             else if (packet.rd == 0) {
                 response_length = make_error(&packet, DNS_RCODE_REFUSED, response_buf, sizeof response_buf);
-                log_query(LOG_YELLOW, "Refused", &packet.question, "(not cached, RD not set)", now_nanos() - start_time);
+                log_query(LOG_YELLOW, "Refused", &packet.question, "not cached, RD not set", now_nanos() - start_time);
             }
             else if (pending_find_client(&client, packet.id)) {
-                log_query(LOG_YELLOW, "Duplicate", &packet.question, "(already resolving)", now_nanos() - start_time);
+                log_query(LOG_YELLOW, "Duplicate", &packet.question, "already resolving", now_nanos() - start_time);
             }
             else { // Not cached: start resolving
                 query new_query = {.client=client, .client_id=packet.id, .client_len=client_len, .client_limit=client_limit(&packet), .question=packet.question, .start_time=start_time};
@@ -356,7 +365,7 @@ static void handle_client(int sock, int sock_up, cache *c, list *blocklist, loca
                     int out_len;
                     char next_ip[INET_ADDRSTRLEN];
 
-                    if (resolver_start(q, out, sizeof out, &out_len, next_ip) != RESOLVE_SEND ||
+                    if (resolver_start(c, q, out, sizeof out, &out_len, next_ip) != RESOLVE_SEND ||
                         !send_to_server(sock_up, next_ip, out, out_len)) {
                         pending_remove(q);
                         response_length = -1;
@@ -366,7 +375,7 @@ static void handle_client(int sock, int sock_up, cache *c, list *blocklist, loca
         }
 
         if (response_length < 0) {
-            log_query(LOG_YELLOW, "Failed", &packet.question, "(internal error)", now_nanos() - start_time);
+            log_query(LOG_YELLOW, "Failed", &packet.question, "internal error", now_nanos() - start_time);
             response_length = make_error(&packet, DNS_RCODE_SERVFAIL, response_buf, sizeof response_buf);
         }
         if (response_length > 0) {
@@ -406,21 +415,22 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, list *b
         }
 
         if (!q->parent && reply_is_blocked(&reply, blocklist)) {
-            log_query(LOG_RED, "Blocked", &q->original, "(CNAME)", now_nanos() - q->start_time);
+            log_query(LOG_RED, "Blocked", &q->original, "CNAME", now_nanos() - q->start_time);
             free_dns_packet(&reply);
-            fail_query(sock, q, DNS_RCODE_NXDOMAIN);
+            fail_query(sock, q, DNS_RCODE_NXDOMAIN, NULL);
             continue;
         }
 
+        const bool cacheable = reply.rcode == DNS_RCODE_NOERROR || reply.rcode == DNS_RCODE_NXDOMAIN;
+        if (cacheable) cache_insert(c, &reply, q->zone);
 
         uint8_t out[512];
         int out_len;
         char next_ip[INET_ADDRSTRLEN];
-        const resolve_step step = resolver_on_response(&q, &reply, out, sizeof out, &out_len, next_ip);
+        const resolve_step step = resolver_on_response(c, &q, &reply, out, sizeof out, &out_len, next_ip);
 
-        if (step == RESOLVE_SEND && send_to_server(sock_up, next_ip, out, out_len)) {
-            free_dns_packet(&reply);
-        }
+        if (step == RESOLVE_SEND) send_to_server(sock_up, next_ip, out, out_len);
+
         else if (step == RESOLVE_DONE) {
             resolver_add_cnames(q, &reply);
             strip_opt(&reply);
@@ -433,33 +443,27 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, list *b
             const uint64_t elapsed = now_nanos() - q->start_time; // Captured before pending_remove frees the slot
             pending_remove(q);
 
-            const bool cacheable = reply.rcode == DNS_RCODE_NOERROR || reply.rcode == DNS_RCODE_NXDOMAIN;
-
-            // Logged first, as cache_insert takes ownership of reply
+            // Log the outcome of the query
             if (reply_len <= 0) {
-                log_query(LOG_YELLOW, "Failed", &reply.question, "(couldn't build reply)", elapsed);
+                log_query(LOG_YELLOW, "Failed", &reply.question, "couldn't build reply", elapsed);
             }
             else if (cacheable) {
                 log_query(LOG_GREEN, "Resolved", &reply.question, NULL, elapsed);
             }
             else {
                 char detail[16];
-                snprintf(detail, sizeof detail, "(rcode %d)", reply.rcode);
+                snprintf(detail, sizeof detail, "rcode %d", reply.rcode);
                 log_query(LOG_YELLOW, "Failed", &reply.question, detail, elapsed);
             }
 
-            if (cacheable) {
-                cache_insert(c, reply);
-            }
-            else {
-                free_dns_packet(&reply);
-            }
         }
 
         else {
-            free_dns_packet(&reply);
-            fail_query(sock, q, DNS_RCODE_SERVFAIL);
+            fail_query(sock, q, DNS_RCODE_SERVFAIL, "no usable reply");
         }
+
+        free_dns_packet(&reply);
+
     }
 }
 
@@ -468,8 +472,8 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, list *b
 int network_listen(const int port, const char* ip, list *blocklist, local_records *l_records, const bool log_queries) {
     verbose = log_queries;
 
-    cache cache = cache_create(8);
-    if (cache.bucket_count == 0) {
+    cache c = cache_create(8);
+    if (c.bucket_count == 0) {
         fprintf(stderr, "Failed to allocate cache\n");
         return 1;
     }
@@ -497,12 +501,8 @@ int network_listen(const int port, const char* ip, list *blocklist, local_record
 
         if (poll(fds, 2, timeout_ms) < 0) { perror("poll"); continue; }
 
-        if (fds[0].revents & POLLIN) handle_client(sock, up_sock, &cache, blocklist, l_records);
-        if (fds[1].revents & POLLIN) handle_upstream(up_sock, sock, &cache, blocklist);
-        expire_pending(sock, up_sock, now_seconds());
+        if (fds[0].revents & POLLIN) handle_client(sock, up_sock, &c, blocklist, l_records);
+        if (fds[1].revents & POLLIN) handle_upstream(up_sock, sock, &c, blocklist);
+        expire_pending(&c, sock, up_sock, now_seconds());
     }
-
-    close(up_sock);
-    close(sock);
-    return 0;
 }
