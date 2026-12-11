@@ -343,7 +343,7 @@ static void handle_client(int sock, int sock_up, cache *c, list *blocklist, loca
                 response_length = -1;
             }
 
-            else if (cache_lookup(c, &packet.question, &cached)) { // Cache exists
+            else if (cache_lookup(c, &packet.question, &cached, true)) { // Cache exists
                 dns_packet reply = cached;
                 reply.qr = 1;
                 reply.id = packet.id;

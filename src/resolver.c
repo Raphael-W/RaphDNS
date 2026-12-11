@@ -133,7 +133,7 @@ resolve_step resolver_start(cache *c, query *q, uint8_t *out, const size_t out_s
     while (zone && q->server_count == 0) {
         dns_packet p = {0};
         strncpy(lookup_q.name, zone, sizeof lookup_q.name - 1);
-        if (!cache_lookup(c, &lookup_q, &p)) {
+        if (!cache_lookup(c, &lookup_q, &p, false)) {
             zone = strip_label(zone);
             continue;
         }
@@ -154,7 +154,7 @@ resolve_step resolver_start(cache *c, query *q, uint8_t *out, const size_t out_s
 
             if (q->server_count >= MAX_SERVERS) continue;
             dns_packet ns_addrs = {0};
-            if (!cache_lookup(c, &ns_q, &ns_addrs)) continue;
+            if (!cache_lookup(c, &ns_q, &ns_addrs, false)) continue;
             q->server_count += find_answer(&ns_addrs, q->servers + q->server_count, MAX_SERVERS - q->server_count);
             free_dns_packet(&ns_addrs);
         }
@@ -189,7 +189,7 @@ static resolve_step next_nameserver(cache *c, query **qp, uint8_t *out, const si
 
     // Nameserver's address already cached: carry on with it instead of starting a child lookup
     dns_packet cached = {0};
-    if (cache_lookup(c, &new_child.question, &cached)) {
+    if (cache_lookup(c, &new_child.question, &cached, true)) {
         q->server_count = find_answer(&cached, q->servers, MAX_SERVERS);
         free_dns_packet(&cached);
         if (q->server_count == 0) return next_nameserver(c, qp, out, out_size, out_len, next_ip); // Cached as negative
@@ -275,7 +275,7 @@ static resolve_step follow_cname(cache *c, query **qp, dns_packet *reply, const 
 
     // Target's answer already cached (positive or negative): finish with it instead of asking upstream
     dns_packet cached = {0};
-    if (cache_lookup(c, &q->question, &cached)) {
+    if (cache_lookup(c, &q->question, &cached, true)) {
         cached.question = q->question;
         cached.qd_count = 1;
         free_dns_packet(reply);

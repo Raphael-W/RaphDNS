@@ -42,6 +42,6 @@ cache cache_create(size_t bucket_count);
 void resize_cache(cache *c, size_t new_count);
 void cache_free(cache *c);
 void cache_insert(cache *c, const dns_packet *p, const char *zone);
-bool cache_lookup(cache *c, const dns_question *q, dns_packet *out);
+bool cache_lookup(cache *c, const dns_question *q, dns_packet *out, bool follow_cname_chain);
 
 #endif // DNS_CACHE_H

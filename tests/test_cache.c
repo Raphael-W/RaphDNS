@@ -44,7 +44,7 @@ static void insert_a(cache *c, const char *name, const uint32_t ttl, const bool 
 static bool lookup_a_is(cache *c, const char *name, const uint8_t *ip) {
     const dns_question q = make_question(name, DNS_TYPE_A, DNS_CLASS_IN);
     dns_packet out = {0};
-    if (!cache_lookup(c, &q, &out)) return false;
+    if (!cache_lookup(c, &q, &out, true)) return false;
     const bool match = out.an_count == 1 && out.answers[0].rdlength == 4 && memcmp(out.answers[0].rdata, ip, 4) == 0;
     free_dns_packet(&out);
     return match;
@@ -54,7 +54,7 @@ static bool lookup_a_is(cache *c, const char *name, const uint8_t *ip) {
 static bool lookup_hits(cache *c, const char *name, const uint16_t type) {
     const dns_question q = make_question(name, type, DNS_CLASS_IN);
     dns_packet out = {0};
-    const bool hit = cache_lookup(c, &q, &out);
+    const bool hit = cache_lookup(c, &q, &out, true);
     if (hit) free_dns_packet(&out);
     return hit;
 }
@@ -106,7 +106,7 @@ static void test_insert_then_lookup_hits(void) {
 
     const dns_question q = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN);
     dns_packet out = {0};
-    REQUIRE(cache_lookup(&c, &q, &out));
+    REQUIRE(cache_lookup(&c, &q, &out, true));
     CHECK(out.an_count == 1);
     if (out.an_count == 1) {
         CHECK(strcmp(out.answers[0].name, "example.com") == 0);
@@ -134,7 +134,7 @@ static void test_lookup_mismatch_misses(void) {
 
     const dns_question other_class = make_question("example.com", DNS_TYPE_A, DNS_CLASS_CH);
     dns_packet out = {0};
-    CHECK(!cache_lookup(&c, &other_class, &out));
+    CHECK(!cache_lookup(&c, &other_class, &out, true));
     cache_free(&c);
 }
 
@@ -152,7 +152,7 @@ static void test_each_rrset_cached_separately(void) {
 
     const dns_question q = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN);
     dns_packet out = {0};
-    REQUIRE(cache_lookup(&c, &q, &out));
+    REQUIRE(cache_lookup(&c, &q, &out, true));
     CHECK(out.an_count == 2);
     free_dns_packet(&out);
     CHECK(lookup_hits(&c, "example.com", DNS_TYPE_NS));
@@ -170,7 +170,7 @@ static void test_lookup_follows_cname_chain(void) {
 
     const dns_question q = make_question("www.example.com", DNS_TYPE_A, DNS_CLASS_IN);
     dns_packet out = {0};
-    REQUIRE(cache_lookup(&c, &q, &out));
+    REQUIRE(cache_lookup(&c, &q, &out, true));
     CHECK(out.an_count == 2);
     if (out.an_count == 2) {
         CHECK(out.answers[0].type == DNS_TYPE_CNAME);
@@ -233,7 +233,7 @@ static void test_soa_ttl_clamped_to_minimum(void) {
 
     const dns_question q = make_question("missing.example.com", DNS_TYPE_A, DNS_CLASS_IN);
     dns_packet out = {0};
-    REQUIRE(cache_lookup(&c, &q, &out));
+    REQUIRE(cache_lookup(&c, &q, &out, true));
     CHECK(out.rcode == DNS_RCODE_NXDOMAIN);
     CHECK(out.an_count == 0);
     CHECK(out.ns_count == 1 && out.authority[0].ttl <= 60);
@@ -264,7 +264,7 @@ static void test_nodata_only_answers_its_type(void) {
 
     const dns_question q = make_question("example.com", DNS_TYPE_AAAA, DNS_CLASS_IN);
     dns_packet out = {0};
-    REQUIRE(cache_lookup(&c, &q, &out));
+    REQUIRE(cache_lookup(&c, &q, &out, true));
     CHECK(out.rcode == DNS_RCODE_NOERROR && out.an_count == 0);
     free_dns_packet(&out);
     CHECK(!lookup_hits(&c, "example.com", DNS_TYPE_MX));

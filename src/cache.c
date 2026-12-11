@@ -410,13 +410,13 @@ void cache_insert(cache *c, const dns_packet *p, const char *zone) {
     insert_section(c, p, p->additional, p->ar_count, TRUST_ADDITIONAL, zone);
 }
 
-bool cache_lookup(cache *c, const dns_question *q, dns_packet *out) {
+bool cache_lookup(cache *c, const dns_question *q, dns_packet *out, bool follow_cname_chain) {
     dns_question cname_q = {.type = DNS_TYPE_CNAME, .class = q->class};
     strncpy(cname_q.name, q->name, sizeof q->name);
     size_t cname_count = 0;
     out->answers = NULL;
 
-    if (q->type != DNS_TYPE_CNAME) { // Follow CNAME chain
+    if (follow_cname_chain && q->type != DNS_TYPE_CNAME) { // Follow CNAME chain
         // First pass only counts the chain, so answers can be allocated at the right size
         const cache_entry *cname = cache_entry_lookup(c, &cname_q);
         int cname_referrals_left = MAX_CNAME_REFERRALS;
@@ -453,9 +453,9 @@ bool cache_lookup(cache *c, const dns_question *q, dns_packet *out) {
             cname = cache_entry_lookup(c, &cname_q);
             n++;
         }
-
-        cname_q.type = q->type;
     }
+
+    cname_q.type = q->type;
 
     const cache_entry *result = cache_entry_lookup(c, &cname_q);
     if (!result) { // NXDOMAIN entries are stored under type 0, as they apply to every type
