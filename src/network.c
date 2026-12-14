@@ -553,7 +553,7 @@ static time_t popular_refetch_expiring(heap *h, cache *c, int up_sock) {
     for (size_t i = 0; i < h->entry_count; i++) {
         question_entry *e = h->questions[i];
         const time_t expiry = cache_lookup_expiry(c, &e->question);
-        if (expiry - now_seconds() < REFETCH_THRESHOLD_SECS) {
+        if (expiry - now_seconds() <= REFETCH_THRESHOLD_SECS) {
             if (e->refetched_expiry != expiry && !pending_find_question(&e->question)) {
                 query q = {.question = e->question, .original = e->question, .start_time = now_nanos(), .background_refresh = true};
                 int id = pending_add(&q);
