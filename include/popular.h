@@ -2,11 +2,13 @@
 #define DNS_POPULAR_H
 
 #include "packet.h"
+#include "cache.h"
 #include <time.h>
 
 typedef struct question_entry {
     dns_question question;
     double count; // Count decays over time, so count must be able to store floats
+    time_t refetched_expiry;
 
     uint64_t hash;
     struct question_entry *next;
@@ -35,6 +37,6 @@ typedef struct heap {
 heap heap_create(size_t count);
 bool heap_offer(heap *h, question_entry *q);
 
-void popular_refresh(query_counts *c, heap *h, const double decay_factor);
+void popular_refresh(cache *c, query_counts *qc, heap *h, const double decay_factor);
 
 #endif // DNS_POPULAR_H

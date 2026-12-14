@@ -234,6 +234,151 @@ static void test_reply_is_blocked(void) {
     list_free(l);
 }
 
+// POPULAR REFETCHING
+static const uint8_t NS1_EXAMPLE_COM[] = {3, 'n', 's', '1', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0};
+static uint8_t LOCALHOST[] = {127, 0, 0, 1};
+
+// Caches ns1.example.com at 127.0.0.1 as example.com's nameserver, so refetches go to localhost, not the real roots
+static void cache_local_nameserver(cache *c) {
+    dns_record ns = record("example.com", DNS_TYPE_NS, (uint8_t *)NS1_EXAMPLE_COM, sizeof NS1_EXAMPLE_COM);
+    ns.ttl = 3600;
+    dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 1, .answers = &ns,
+                    .question = {.name = "example.com", .type = DNS_TYPE_NS, .class = DNS_CLASS_IN}};
+    cache_insert(c, &p, "", false);
+
+    dns_record a = record("ns1.example.com", DNS_TYPE_A, LOCALHOST, 4);
+    a.ttl = 3600;
+    p.answers = &a;
+    p.question = (dns_question){.name = "ns1.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN};
+    cache_insert(c, &p, "", false);
+}
+
+// Caches an A answer for www.example.com with the given TTL
+static void cache_www(cache *c, const uint32_t ttl) {
+    dns_record a = record("www.example.com", DNS_TYPE_A, IP, 4);
+    a.ttl = ttl;
+    const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 1, .answers = &a,
+                          .question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}};
+    cache_insert(c, &p, "", false);
+}
+
+// Stands in for a background refresh finishing, so the next rescan doesn't skip the name for being pending
+static void finish_refetch(const dns_question *q) {
+    query *pq = pending_find_question(q);
+    if (pq) pending_remove(pq);
+}
+
+// A popular name about to expire gets one background refresh, which records the expiry it was sent for
+static void test_refetch_sends_expiring(void) {
+    cache c = cache_create(8);
+    cache_local_nameserver(&c);
+    cache_www(&c, REFETCH_THRESHOLD_SECS - 2);
+    question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
+    heap h = heap_create(4);
+    heap_offer(&h, &e);
+    const int sock = open_upstream();
+    REQUIRE(sock >= 0);
+
+    popular_refetch_expiring(&h, &c, sock);
+    const query *pq = pending_find_question(&e.question);
+    CHECK(pq && pq->background_refresh);
+    CHECK(e.refetched_expiry == cache_lookup_expiry(&c, &e.question));
+
+    finish_refetch(&e.question);
+    close(sock);
+    free(h.questions);
+    cache_free(&c);
+}
+
+// The storm: rescans kept re-sending names whose refresh hadn't moved their expiry on. Now each expiry gets one refresh
+static void test_refetch_once_per_expiry(void) {
+    cache c = cache_create(8);
+    cache_local_nameserver(&c);
+    cache_www(&c, REFETCH_THRESHOLD_SECS - 2);
+    question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
+    heap h = heap_create(4);
+    heap_offer(&h, &e);
+    const int sock = open_upstream();
+    REQUIRE(sock >= 0);
+
+    popular_refetch_expiring(&h, &c, sock);
+    finish_refetch(&e.question); // Finished without changing the expiry, like a failed refresh
+
+    for (int i = 0; i < 10; i++) popular_refetch_expiring(&h, &c, sock);
+    CHECK(!pending_find_question(&e.question));
+
+    finish_refetch(&e.question);
+    close(sock);
+    free(h.questions);
+    cache_free(&c);
+}
+
+// A refresh that succeeds gives a new expiry, which gets its own refresh when it's close
+static void test_refetch_again_after_new_expiry(void) {
+    cache c = cache_create(8);
+    cache_local_nameserver(&c);
+    cache_www(&c, REFETCH_THRESHOLD_SECS - 2);
+    question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
+    heap h = heap_create(4);
+    heap_offer(&h, &e);
+    const int sock = open_upstream();
+    REQUIRE(sock >= 0);
+
+    popular_refetch_expiring(&h, &c, sock);
+    const time_t first = e.refetched_expiry;
+    finish_refetch(&e.question);
+
+    cache_www(&c, REFETCH_THRESHOLD_SECS - 1); // The refresh's answer: a later expiry, still close enough to refetch
+    popular_refetch_expiring(&h, &c, sock);
+    CHECK(pending_find_question(&e.question));
+    CHECK(e.refetched_expiry != first);
+    CHECK(e.refetched_expiry == cache_lookup_expiry(&c, &e.question));
+
+    finish_refetch(&e.question);
+    close(sock);
+    free(h.questions);
+    cache_free(&c);
+}
+
+// A name far from expiring isn't refetched, and its refresh is scheduled for when it gets close
+static void test_refetch_skips_fresh(void) {
+    cache c = cache_create(8);
+    cache_local_nameserver(&c);
+    cache_www(&c, 300);
+    question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
+    heap h = heap_create(4);
+    heap_offer(&h, &e);
+    const int sock = open_upstream();
+    REQUIRE(sock >= 0);
+
+    const time_t next = popular_refetch_expiring(&h, &c, sock);
+    CHECK(!pending_find_question(&e.question));
+    CHECK(next == cache_lookup_expiry(&c, &e.question) - REFETCH_THRESHOLD_SECS);
+
+    close(sock);
+    free(h.questions);
+    cache_free(&c);
+}
+
+// A name with nothing cached (its expiry is 0) isn't refetched, so a name that keeps failing can't loop
+static void test_refetch_skips_uncached(void) {
+    cache c = cache_create(8);
+    cache_local_nameserver(&c);
+    question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
+    heap h = heap_create(4);
+    heap_offer(&h, &e);
+    const int sock = open_upstream();
+    REQUIRE(sock >= 0);
+
+    for (int i = 0; i < 10; i++) popular_refetch_expiring(&h, &c, sock);
+    CHECK(!pending_find_question(&e.question));
+
+    finish_refetch(&e.question);
+    close(sock);
+    free(h.questions);
+    cache_free(&c);
+}
+
 int main(void) {
     RUN(test_dns_type_name);
     RUN(test_format_duration);
@@ -248,6 +393,12 @@ int main(void) {
     RUN(test_from_server);
     RUN(test_make_addr);
     RUN(test_reply_is_blocked);
+
+    RUN(test_refetch_sends_expiring);
+    RUN(test_refetch_once_per_expiry);
+    RUN(test_refetch_again_after_new_expiry);
+    RUN(test_refetch_skips_fresh);
+    RUN(test_refetch_skips_uncached);
 
     printf("\n%d/%d checks passed\n", checks - failures, checks);
     return failures ? 1 : 0;

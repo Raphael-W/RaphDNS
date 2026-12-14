@@ -1,4 +1,5 @@
 #include "popular.h"
+#include "cache.h"
 #include "harness.h"
 
 #include <math.h>
@@ -25,6 +26,16 @@ static void increment_n(query_counts *c, const char *name, const int n) {
 static double count_of(query_counts *c, const char *name) {
     const dns_question q = make_question(name, DNS_TYPE_A);
     return query_counts_lookup(c, &q);
+}
+
+// Caches an A answer for name with the given TTL, so popular_refresh will consider it
+static void cache_a(cache *c, const char *name, const uint32_t ttl) {
+    static const uint8_t ip[] = {192, 0, 2, 1};
+    dns_record answer = {.type = DNS_TYPE_A, .class = DNS_CLASS_IN, .ttl = ttl, .rdlength = 4, .rdata = (uint8_t *)ip};
+    strncpy(answer.name, name, sizeof answer.name - 1);
+    const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 1, .answers = &answer,
+                          .question = make_question(name, DNS_TYPE_A)};
+    cache_insert(c, &p, "", false);
 }
 
 static question_entry make_entry(const char *name, const double count) {
@@ -234,27 +245,32 @@ static void test_heap_keeps_top_counts(void) {
 
 // REFRESH
 static void test_refresh_decays_counts(void) {
+    cache cc = cache_create(8);
     query_counts c = query_counts_create(8);
     heap h = heap_create(10);
     increment_n(&c, "example.com", 8);
 
-    popular_refresh(&c, &h, 0.5);
+    popular_refresh(&cc, &c, &h, 0.5);
     CHECK(count_of(&c, "example.com") == 4);
-    popular_refresh(&c, &h, 0.5);
+    popular_refresh(&cc, &c, &h, 0.5);
     CHECK(count_of(&c, "example.com") == 2);
 
     free(h.questions);
     query_counts_free(&c);
+    cache_free(&cc);
 }
 
 // Counts that decay to the threshold (0.25) are dropped, so one-off names don't stay forever
 static void test_refresh_drops_faded_counts(void) {
+    cache cc = cache_create(8);
+    cache_a(&cc, "rare.com", 300);
+    cache_a(&cc, "popular.com", 300);
     query_counts c = query_counts_create(8);
     heap h = heap_create(10);
     increment_n(&c, "rare.com", 1);
     increment_n(&c, "popular.com", 4);
 
-    popular_refresh(&c, &h, 0.25);
+    popular_refresh(&cc, &c, &h, 0.25);
     CHECK(c.entry_count == 1);
     CHECK(count_of(&c, "rare.com") == 0);
     CHECK(count_of(&c, "popular.com") == 1);
@@ -263,23 +279,28 @@ static void test_refresh_drops_faded_counts(void) {
 
     free(h.questions);
     query_counts_free(&c);
+    cache_free(&cc);
 }
 
 // The heap is rebuilt from scratch, holding the most queried names
 static void test_refresh_rebuilds_heap(void) {
+    cache cc = cache_create(8);
+    cache_a(&cc, "a.com", 300);
+    cache_a(&cc, "b.com", 300);
+    cache_a(&cc, "c.com", 300);
     query_counts c = query_counts_create(8);
     heap h = heap_create(2);
     increment_n(&c, "a.com", 5);
     increment_n(&c, "b.com", 1);
     increment_n(&c, "c.com", 3);
 
-    popular_refresh(&c, &h, 1);
+    popular_refresh(&cc, &c, &h, 1);
     CHECK(h.entry_count == 2);
     CHECK(heap_contains(&h, "a.com"));
     CHECK(heap_contains(&h, "c.com"));
 
     increment_n(&c, "b.com", 10);
-    popular_refresh(&c, &h, 1);
+    popular_refresh(&cc, &c, &h, 1);
     CHECK(h.entry_count == 2); // Not added on top of the last refresh
     CHECK(heap_contains(&h, "b.com"));
     CHECK(heap_contains(&h, "a.com"));
@@ -287,6 +308,50 @@ static void test_refresh_rebuilds_heap(void) {
 
     free(h.questions);
     query_counts_free(&c);
+    cache_free(&cc);
+}
+
+// Names whose answer expires too soon to be worth prefetching are kept out of the heap, but keep their counts
+static void test_refresh_skips_short_ttls(void) {
+    cache cc = cache_create(8);
+    cache_a(&cc, "short.com", 29);
+    cache_a(&cc, "edge.com", 30);
+    cache_a(&cc, "long.com", 300);
+    query_counts c = query_counts_create(8);
+    heap h = heap_create(10);
+    increment_n(&c, "short.com", 5);
+    increment_n(&c, "edge.com", 5);
+    increment_n(&c, "long.com", 5);
+
+    popular_refresh(&cc, &c, &h, 1);
+    CHECK(h.entry_count == 2);
+    CHECK(!heap_contains(&h, "short.com"));
+    CHECK(heap_contains(&h, "edge.com"));
+    CHECK(heap_contains(&h, "long.com"));
+    CHECK(count_of(&c, "short.com") == 5);
+
+    free(h.questions);
+    query_counts_free(&c);
+    cache_free(&cc);
+}
+
+// Names with nothing cached (failed, or not cacheable) are kept out, so they aren't refetched over and over
+static void test_refresh_skips_uncached(void) {
+    cache cc = cache_create(8);
+    cache_a(&cc, "cached.com", 300);
+    query_counts c = query_counts_create(8);
+    heap h = heap_create(10);
+    increment_n(&c, "cached.com", 5);
+    increment_n(&c, "uncached.com", 5);
+
+    popular_refresh(&cc, &c, &h, 1);
+    CHECK(h.entry_count == 1);
+    CHECK(heap_contains(&h, "cached.com"));
+    CHECK(count_of(&c, "uncached.com") == 5);
+
+    free(h.questions);
+    query_counts_free(&c);
+    cache_free(&cc);
 }
 
 // SAVE AND LOAD
@@ -301,9 +366,11 @@ static void test_save_then_load_round_trips(void) {
     query_counts_increment(&saved, &aaaa);
 
     // A count that isn't a whole number, to check it survives exactly
+    cache cc = cache_create(8);
     heap h = heap_create(10);
-    popular_refresh(&saved, &h, 0.2);
+    popular_refresh(&cc, &saved, &h, 0.2);
     free(h.questions);
+    cache_free(&cc);
     REQUIRE(query_counts_save(&saved, path));
 
     query_counts loaded = query_counts_create(8);
@@ -478,6 +545,8 @@ int main(void) {
     RUN(test_refresh_decays_counts);
     RUN(test_refresh_drops_faded_counts);
     RUN(test_refresh_rebuilds_heap);
+    RUN(test_refresh_skips_short_ttls);
+    RUN(test_refresh_skips_uncached);
 
     RUN(test_save_then_load_round_trips);
     RUN(test_root_name_round_trips);

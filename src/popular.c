@@ -1,4 +1,5 @@
 #include "popular.h"
+#include "cache.h"
 #include "helpers.h"
 #include "packet.h"
 
@@ -13,6 +14,7 @@
 
 #define MAX_LOAD_FACTOR 0.75
 #define DECAY_THRESHOLD 0.25
+#define PREFETCH_MIN_TTL 30
 
 static bool question_equal(const dns_question *a, const dns_question *b) {
     return strcasecmp(a->name, b->name) == 0 && (a->type == b->type) && (a->class == b->class);
@@ -94,6 +96,7 @@ static question_entry *query_counts_find_or_add(query_counts *c, const dns_quest
 
     memcpy(&e->question, q, sizeof e->question);
     e->count = 0;
+    e->refetched_expiry = 0; // Matches an uncached expiry, so names never cached aren't refetched
     e->hash = hash;
 
     e->next = *head;
@@ -199,19 +202,19 @@ double query_counts_lookup(query_counts *c, const dns_question *q) {
     return 0;
 }
 
-void popular_refresh(query_counts *c, heap *h, const double decay_factor) {
+void popular_refresh(cache *c, query_counts *qc, heap *h, const double decay_factor) {
     h->entry_count = 0;
-    for (size_t i = 0; i < c->bucket_count; i++) {
-        question_entry **pp = &c->buckets[i];
+    for (size_t i = 0; i < qc->bucket_count; i++) {
+        question_entry **pp = &qc->buckets[i];
         while (*pp) {
             question_entry *e = *pp;
             e->count *= decay_factor;
             if (e->count <= DECAY_THRESHOLD) {
                 *pp = e->next;
                 free(e);
-                c->entry_count--;
+                qc->entry_count--;
             } else {
-                heap_offer(h, e);
+                if (cache_lookup_ttl(c, &e->question) >= PREFETCH_MIN_TTL) heap_offer(h, e);
                 pp = &e->next;
             }
         }

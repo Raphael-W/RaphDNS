@@ -275,7 +275,7 @@ static resolve_step follow_cname(cache *c, query **qp, dns_packet *reply, const 
 
     // Target's answer already cached (positive or negative): finish with it instead of asking upstream
     dns_packet cached = {0};
-    if (cache_lookup(c, &q->question, &cached, NULL, true)) {
+    if (!q->background_refresh && cache_lookup(c, &q->question, &cached, NULL, true)) {
         cached.question = q->question;
         cached.qd_count = 1;
         free_dns_packet(reply);

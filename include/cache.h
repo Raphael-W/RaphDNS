@@ -21,6 +21,7 @@ typedef enum {
 typedef struct cache_entry {
     uint64_t hash;
     time_t expires_at;
+    time_t ttl;
     time_t updated_at;
     char name[256];
     uint16_t type;
@@ -45,5 +46,6 @@ void cache_free(cache *c);
 void cache_insert(cache *c, const dns_packet *p, const char *zone, bool prefetched);
 bool cache_lookup(cache *c, const dns_question *q, dns_packet *out, bool *prefetched, bool follow_cname_chain);
 time_t cache_lookup_expiry(cache *c, const dns_question *q);
+time_t cache_lookup_ttl(cache *c, const dns_question *q);
 
 #endif // DNS_CACHE_H

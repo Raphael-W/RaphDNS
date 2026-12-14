@@ -545,13 +545,17 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, list *b
     }
 }
 
+// Starts a background refresh for each popular name about to expire, unless one was already sent for its current expiry
+// A refresh that succeeds moves the expiry on, while one that fails leaves it, so a failing name isn't retried every rescan
+// Returns the earliest time another refresh will be due, or 0 if none are
 static time_t popular_refetch_expiring(heap *h, cache *c, int up_sock) {
     time_t earliest_expiry = 0;
     for (size_t i = 0; i < h->entry_count; i++) {
-        const time_t expiry = cache_lookup_expiry(c, &h->questions[i]->question);
+        question_entry *e = h->questions[i];
+        const time_t expiry = cache_lookup_expiry(c, &e->question);
         if (expiry - now_seconds() < REFETCH_THRESHOLD_SECS) {
-            if (!pending_find_question(&h->questions[i]->question)) {
-                query q = {.question = h->questions[i]->question, .original = h->questions[i]->question, .start_time = now_nanos(), .background_refresh = true};
+            if (e->refetched_expiry != expiry && !pending_find_question(&e->question)) {
+                query q = {.question = e->question, .original = e->question, .start_time = now_nanos(), .background_refresh = true};
                 int id = pending_add(&q);
                 if (id >= 0) {
                     query *pq = pending_find(id);
@@ -562,7 +566,10 @@ static time_t popular_refetch_expiring(heap *h, cache *c, int up_sock) {
                     if (resolver_start(c, pq, out, sizeof out, &out_len, next_ip) != RESOLVE_SEND ||
                         !send_to_server(up_sock, next_ip, out, out_len)) {
                         pending_remove(pq);
-                    } else temp_stats.refetches++; // TEMP PREFETCH STATS
+                    } else {
+                        e->refetched_expiry = expiry;
+                        temp_stats.refetches++; // TEMP PREFETCH STATS
+                    }
                 }
             }
         } else earliest_expiry = earliest(earliest_expiry, expiry - REFETCH_THRESHOLD_SECS);
@@ -635,7 +642,7 @@ int network_listen(const int port, const char *ip, list *blocklist, local_record
         if (fds[0].revents & POLLIN) handle_client(sock, up_sock, &c, &qc, blocklist, l_records);
         if (fds[1].revents & POLLIN) handle_upstream(up_sock, sock, &c, blocklist, &popular_rescan);
         if (now_seconds() >= next_refresh) {
-            popular_refresh(&qc, &h, DECAY_FACTOR);
+            popular_refresh(&c, &qc, &h, DECAY_FACTOR);
             last_popular_refresh = now_seconds();
             popular_rescan = true;
             save_query_counts(&qc, counts_path);

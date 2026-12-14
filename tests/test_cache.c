@@ -507,6 +507,50 @@ static void test_expiry_finds_nxdomain(void) {
     cache_free(&c);
 }
 
+// TTL LOOKUP
+static void test_ttl_of_uncached_is_zero(void) {
+    cache c = cache_create(8);
+    const dns_question q = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN);
+    CHECK(cache_lookup_ttl(&c, &q) == 0);
+    cache_free(&c);
+}
+
+// The TTL stored with the answer, not the time left on it
+static void test_ttl_of_cached_answer(void) {
+    cache c = cache_create(8);
+    insert_a(&c, "example.com", 300, true, IP_1, "");
+    const dns_question q = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN);
+    CHECK(cache_lookup_ttl(&c, &q) == 300);
+    cache_free(&c);
+}
+
+// The smallest TTL of any link in the chain, wherever it is
+static void test_ttl_follows_cname_chain(void) {
+    cache c = cache_create(8);
+    insert_cname_chain(&c, 100, 300);
+    const dns_question q = make_question("www.example.com", DNS_TYPE_A, DNS_CLASS_IN);
+    CHECK(cache_lookup_ttl(&c, &q) == 100);
+    cache_free(&c);
+
+    c = cache_create(8);
+    insert_cname_chain(&c, 300, 100);
+    CHECK(cache_lookup_ttl(&c, &q) == 100);
+    cache_free(&c);
+}
+
+// A CNAME whose target isn't cached has no usable answer yet
+static void test_ttl_of_dangling_cname_is_zero(void) {
+    cache c = cache_create(8);
+    dns_record cname = record("www.example.com", DNS_TYPE_CNAME, 300, CDN_EXAMPLE_NET, sizeof CDN_EXAMPLE_NET);
+    const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 1, .answers = &cname,
+                          .question = make_question("www.example.com", DNS_TYPE_CNAME, DNS_CLASS_IN)};
+    cache_insert(&c, &p, "", false);
+
+    const dns_question q = make_question("www.example.com", DNS_TYPE_A, DNS_CLASS_IN);
+    CHECK(cache_lookup_ttl(&c, &q) == 0);
+    cache_free(&c);
+}
+
 // RESIZING
 static void test_grows_when_load_factor_reached(void) {
     cache c = cache_create(4);
@@ -586,6 +630,11 @@ int main(void) {
     RUN(test_expiry_follows_cname_chain);
     RUN(test_expiry_of_dangling_cname_is_zero);
     RUN(test_expiry_finds_nxdomain);
+
+    RUN(test_ttl_of_uncached_is_zero);
+    RUN(test_ttl_of_cached_answer);
+    RUN(test_ttl_follows_cname_chain);
+    RUN(test_ttl_of_dangling_cname_is_zero);
 
     RUN(test_grows_when_load_factor_reached);
     RUN(test_entries_found_after_resize);
