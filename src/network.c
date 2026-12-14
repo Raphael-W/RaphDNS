@@ -25,7 +25,7 @@
 #define POPULAR_REFRESH_INTERVAL 600
 #define POPULAR_HALF_LIFE 86400
 #define DECAY_FACTOR pow(0.5, ((double)POPULAR_REFRESH_INTERVAL / POPULAR_HALF_LIFE))
-#define POPULAR_CAPACITY 1000
+#define POPULAR_CAPACITY 300
 #define REFETCH_THRESHOLD_SECS 5
 
 static bool verbose = false; // Whether to log every query, which costs throughput
