@@ -81,6 +81,7 @@ These are best-case figures: nearly all queries are cache hits for 20 domains, w
 - [ ] Implement TCP fallback
 - [ ] Implement IPv6 support
 - [ ] Implement QNAME minimisation, sending each server only as much of the name as it needs (RFC 9156)
+- [ ] PTR records for private IPs shouldn't go upstream and answer with NXDOMAIN if no such name exists (RFC 6303)
 
 ## Credits
 
