@@ -139,13 +139,14 @@ static void log_query(const char *colour, const char *status, const dns_question
     // Right-aligned to the widest duration ("999 ms"), so the columns after it line up
     char dur[16];
     format_duration(elapsed, dur, sizeof dur);
-    char prefix[64];
-    snprintf(prefix, sizeof prefix, "%s%6s  ", timestamp, dur);
     char client_address[INET_ADDRSTRLEN];
     const char* success = inet_ntop(AF_INET, &addr->sin_addr, client_address, INET_ADDRSTRLEN);
     if (!success) strcpy(client_address, "");
 
-    log_message(prefix, colour, "%-15s  %-9s %-7s %s%s%s%s", client_address, status, type, name,
+    char prefix[96];
+    snprintf(prefix, sizeof prefix, "%s%6s  %-15s  ", timestamp, dur, client_address);
+
+    log_message(prefix, colour, "%-9s %-7s %s%s%s%s", status, type, name,
                 bracket ? " (" : "", detail ? detail : "", bracket ? ")" : "");
 }
 
