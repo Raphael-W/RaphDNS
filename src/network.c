@@ -9,18 +9,38 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "popular.h"
 #include "resolver.h"
 
 #define BUF_SIZE 4096
+#define POPULAR_REFRESH_INTERVAL 600
+#define POPULAR_HALF_LIFE 86400
+#define DECAY_FACTOR pow(0.5, ((double)POPULAR_REFRESH_INTERVAL / POPULAR_HALF_LIFE))
+#define POPULAR_CAPACITY 1000
+#define REFETCH_THRESHOLD_SECS 5
 
 static bool verbose = false; // Whether to log every query, which costs throughput
+
+static volatile sig_atomic_t stop_requested = 0; // Set by SIGINT/SIGTERM, so the counts can be saved before exiting
+
+static void request_stop(int sig) {
+    (void)sig;
+    stop_requested = 1;
+}
+
+// Saves the popular query counts to path, logging if it fails
+static void save_query_counts(const query_counts *qc, const char *path) {
+    if (!query_counts_save(qc, path)) log_message("WARNING: ", LOG_YELLOW, "Couldn't save query counts to %s", path);
+}
 
 // Returns the name of a DNS type, for logging
 static const char *dns_type_name(const uint16_t type) {
@@ -122,6 +142,12 @@ static int udp_socket(void) {
     return sock;
 }
 
+static time_t earliest(time_t a, time_t b) {
+    if (!a) return b;
+    if (!b) return a;
+    return a > b ? b : a;
+}
+
 // Fills out with ip:port. Returns false if ip isn't a valid IPv4 address
 static bool make_addr(const char *ip, int port, struct sockaddr_in *out) {
     memset(out, 0, sizeof *out);
@@ -171,12 +197,12 @@ static void fail_query(const int sock, query *q, const int rcode, const char *de
     }
 
     // Blocked CNAMEs also end up here, but they've already been logged
-    if (rcode == DNS_RCODE_SERVFAIL) log_query(LOG_YELLOW, "Failed", &q->original, detail, now_nanos() - q->start_time);
+    if (!q->background_refresh && rcode == DNS_RCODE_SERVFAIL) log_query(LOG_YELLOW, "Failed", &q->original, detail, now_nanos() - q->start_time);
 
     uint8_t buf[BUF_SIZE];
     const dns_packet p = {.id = q->client_id, .rd = 1, .qd_count = 1, .question = q->original};
     const int n = make_error(&p, rcode, buf, sizeof buf);
-    if (n > 0) { sendto(sock, buf, n, 0, (struct sockaddr *)&q->client, q->client_len); }
+    if (!q->background_refresh && n > 0) { sendto(sock, buf, n, 0, (struct sockaddr *)&q->client, q->client_len); }
     pending_remove(q);
 }
 
@@ -260,7 +286,7 @@ static int write_reply(uint8_t *out, const size_t limit, dns_packet reply) {
 }
 
 // Reads all waiting client packets: answers each query from the cache, or starts resolving it if it isn't cached
-static void handle_client(int sock, int sock_up, cache *c, list *blocklist, local_records *l_records) {
+static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, list *blocklist, local_records *l_records) {
     // Fetches all packets until EAGAIN (no more to fetch)
     for (;;) {
         uint8_t buf[BUF_SIZE];
@@ -328,6 +354,11 @@ static void handle_client(int sock, int sock_up, cache *c, list *blocklist, loca
             const local_status status = local_record_packet(l_records, &packet, &local_reply);
 
             dns_packet cached = {0};
+            bool prefetched = false;
+
+            if (status == LOCAL_NOT_FOUND) {
+                query_counts_increment(qc, &packet.question);
+            }
 
             if (status > LOCAL_NOT_FOUND) {
                 response_length = write_reply(response_buf, client_limit(&packet), local_reply);
@@ -343,7 +374,7 @@ static void handle_client(int sock, int sock_up, cache *c, list *blocklist, loca
                 response_length = -1;
             }
 
-            else if (cache_lookup(c, &packet.question, &cached, true)) { // Cache exists
+            else if (cache_lookup(c, &packet.question, &cached, &prefetched, true)) { // Cache exists
                 dns_packet reply = cached;
                 reply.qr = 1;
                 reply.id = packet.id;
@@ -354,7 +385,7 @@ static void handle_client(int sock, int sock_up, cache *c, list *blocklist, loca
                 reply.aa = 0;
                 response_length = write_reply(response_buf, client_limit(&packet), reply);
                 free_dns_packet(&cached);
-                if (response_length > 0) log_query(LOG_GREEN, "Answered", &packet.question, "from cache", now_nanos() - start_time);
+                if (response_length > 0) log_query(LOG_GREEN, "Answered", &packet.question, prefetched ? "from prefetch" : "from cache", now_nanos() - start_time);
             } else if (packet.rd == 0) {
                 response_length = make_error(&packet, DNS_RCODE_REFUSED, response_buf, sizeof response_buf);
                 log_query(LOG_YELLOW, "Refused", &packet.question, "not cached, RD not set", now_nanos() - start_time);
@@ -394,7 +425,8 @@ static void handle_client(int sock, int sock_up, cache *c, list *blocklist, loca
 
 // Reads all waiting nameserver responses and moves each one's lookup on to its next step
 // Replies to the client and caches the result once a lookup is finished
-static void handle_upstream(const int sock_up, const int sock, cache *c, list *blocklist) {
+// Sets *popular_rescan when a background refresh finishes, so its new expiry gets scheduled
+static void handle_upstream(const int sock_up, const int sock, cache *c, list *blocklist, bool *popular_rescan) {
     // Fetches until EAGAIN (no more to fetch)
     for (;;) {
         uint8_t buf[BUF_SIZE];
@@ -428,7 +460,7 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, list *b
         }
 
         const bool cacheable = reply.rcode == DNS_RCODE_NOERROR || reply.rcode == DNS_RCODE_NXDOMAIN;
-        if (cacheable) cache_insert(c, &reply, q->zone);
+        if (cacheable) cache_insert(c, &reply, q->zone, q->background_refresh);
 
         uint8_t out[512];
         int out_len;
@@ -445,21 +477,29 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, list *b
             reply.ra = 1;
             reply.aa = 0;
             const int reply_len = write_reply(buf, q->client_limit, reply);
-            if (reply_len > 0) sendto(sock, buf, reply_len, 0, (struct sockaddr *)&q->client, q->client_len);
-            const uint64_t elapsed = now_nanos() - q->start_time; // Captured before pending_remove frees the slot
+            if (!q->background_refresh && reply_len > 0) sendto(sock, buf, reply_len, 0, (struct sockaddr *)&q->client, q->client_len);
+            const uint64_t elapsed = now_nanos() - q->start_time;  // Captured before pending_remove frees the slot
+            const bool background_refresh = q->background_refresh; // Captured before pending_remove frees the slot
+            const dns_question original = q->original;
             pending_remove(q);
 
-            // Log the outcome of the query
-            if (reply_len <= 0) {
-                log_query(LOG_YELLOW, "Failed", &reply.question, "couldn't build reply", elapsed);
-            } else if (cacheable) {
-                log_query(LOG_GREEN, "Resolved", &reply.question, NULL, elapsed);
-            } else {
-                char detail[16];
-                snprintf(detail, sizeof detail, "rcode %d", reply.rcode);
-                log_query(LOG_YELLOW, "Failed", &reply.question, detail, elapsed);
+            // Only rescan if the refresh left a usable cache entry, otherwise the rescan would refetch it straight away
+            if (background_refresh && cache_lookup_expiry(c, &original) - now_seconds() >= REFETCH_THRESHOLD_SECS) {
+                *popular_rescan = true;
             }
 
+            // Log the outcome of the query
+            if (!background_refresh) {
+                if (reply_len <= 0) {
+                    log_query(LOG_YELLOW, "Failed", &reply.question, "couldn't build reply", elapsed);
+                } else if (cacheable) {
+                    log_query(LOG_GREEN, "Resolved", &reply.question, NULL, elapsed);
+                } else {
+                    char detail[16];
+                    snprintf(detail, sizeof detail, "rcode %d", reply.rcode);
+                    log_query(LOG_YELLOW, "Failed", &reply.question, detail, elapsed);
+                }
+            }
         }
 
         else {
@@ -470,9 +510,34 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, list *b
     }
 }
 
+static time_t popular_refetch_expiring(heap *h, cache *c, int up_sock) {
+    time_t earliest_expiry = 0;
+    for (size_t i = 0; i < h->entry_count; i++) {
+        const time_t expiry = cache_lookup_expiry(c, &h->questions[i]->question);
+        if (expiry - now_seconds() < REFETCH_THRESHOLD_SECS) {
+            if (!pending_find_question(&h->questions[i]->question)) {
+                query q = {.question = h->questions[i]->question, .original = h->questions[i]->question, .start_time = now_nanos(), .background_refresh = true};
+                int id = pending_add(&q);
+                if (id >= 0) {
+                    query *pq = pending_find(id);
+                    uint8_t out[512];
+                    int out_len;
+                    char next_ip[INET_ADDRSTRLEN];
+
+                    if (resolver_start(c, pq, out, sizeof out, &out_len, next_ip) != RESOLVE_SEND ||
+                        !send_to_server(up_sock, next_ip, out, out_len)) {
+                        pending_remove(pq);
+                    }
+                }
+            }
+        } else earliest_expiry = earliest(earliest_expiry, expiry - REFETCH_THRESHOLD_SECS);
+    }
+    return earliest_expiry;
+}
+
 // Creates both sockets, then polls them forever, handling queries, responses and timeouts
 // Returns 1 if a socket can't be opened
-int network_listen(const int port, const char *ip, list *blocklist, local_records *l_records, const bool log_queries) {
+int network_listen(const int port, const char *ip, list *blocklist, local_records *l_records, const char *counts_path, const bool log_queries) {
     verbose = log_queries;
 
     cache c = cache_create(8);
@@ -480,6 +545,24 @@ int network_listen(const int port, const char *ip, list *blocklist, local_record
         fprintf(stderr, "Failed to allocate cache\n");
         return 1;
     }
+
+    query_counts qc = query_counts_create(8);
+    if (qc.bucket_count == 0) {
+        fprintf(stderr, "Failed to allocate query count\n");
+        return 1;
+    }
+
+    const int loaded = query_counts_load(&qc, counts_path, POPULAR_HALF_LIFE);
+    if (loaded < 0) log_message("WARNING: ", LOG_YELLOW, "Couldn't read query counts from %s", counts_path);
+
+    heap h = heap_create(POPULAR_CAPACITY);
+    if (h.capacity == 0) {
+        fprintf(stderr, "Failed to allocate popular heap\n");
+        return 1;
+    }
+    time_t last_popular_refresh = 0;
+    time_t popular_earliest_expiry = 0; // 0 means nothing scheduled
+    bool popular_rescan = false;        // Set when the popular expiries may have changed
 
     const int sock = open_listener(port, ip);
     if (sock < 0) return 1;
@@ -494,23 +577,48 @@ int network_listen(const int port, const char *ip, list *blocklist, local_record
         {.fd = sock, .events = POLLIN},
         {.fd = up_sock, .events = POLLIN}};
 
+    // No SA_RESTART, so poll returns early with EINTR when one of these arrives
+    struct sigaction stop_action = {.sa_handler = request_stop};
+    sigemptyset(&stop_action.sa_mask);
+    sigaction(SIGINT, &stop_action, NULL);
+    sigaction(SIGTERM, &stop_action, NULL);
+
     printf("Listening on %s:%d\n", ip, port);
 
-    for (;;) {
-        int timeout_ms = -1;
-        const time_t earliest = pending_earliest();
-        if (earliest) {
-            const time_t wait = earliest - now_seconds();
-            timeout_ms = wait > 0 ? (int)(wait * 1000) : 0;
-        }
+    while (!stop_requested) {
+        const time_t next_refresh = last_popular_refresh + POPULAR_REFRESH_INTERVAL;
+        time_t next = earliest(pending_earliest(), earliest(next_refresh, popular_earliest_expiry));
+
+        const time_t wait = next - now_seconds();
+        const int timeout_ms = wait > 0 ? (int)(wait * 1000) : 0;
 
         if (poll(fds, 2, timeout_ms) < 0) {
-            perror("poll");
+            if (errno != EINTR) perror("poll");
             continue;
         }
 
-        if (fds[0].revents & POLLIN) handle_client(sock, up_sock, &c, blocklist, l_records);
-        if (fds[1].revents & POLLIN) handle_upstream(up_sock, sock, &c, blocklist);
+        if (fds[0].revents & POLLIN) handle_client(sock, up_sock, &c, &qc, blocklist, l_records);
+        if (fds[1].revents & POLLIN) handle_upstream(up_sock, sock, &c, blocklist, &popular_rescan);
+        if (now_seconds() >= next_refresh) {
+            popular_refresh(&qc, &h, DECAY_FACTOR);
+            last_popular_refresh = now_seconds();
+            popular_rescan = true;
+            save_query_counts(&qc, counts_path);
+        }
+
+        if (popular_rescan || (popular_earliest_expiry && now_seconds() >= popular_earliest_expiry)) {
+            popular_rescan = false;
+            popular_earliest_expiry = popular_refetch_expiring(&h, &c, up_sock);
+        }
+
         expire_pending(&c, sock, up_sock, now_seconds());
     }
+
+    save_query_counts(&qc, counts_path);
+    close(sock);
+    close(up_sock);
+    free(h.questions);
+    query_counts_free(&qc);
+    cache_free(&c);
+    return 0;
 }

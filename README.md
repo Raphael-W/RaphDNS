@@ -20,7 +20,7 @@ When a query arrives, the server checks the blocklist, then the cache, and only 
 
 **Event loop:** A single thread uses `poll()` and non-blocking sockets to handle many lookups at once, so a slow nameserver never holds up other clients. In-flight queries are kept in a fixed-size table, each with its own timeout. Replies are only accepted if the query ID, source address and question all match, which makes spoofing harder.
 
-**Cache:** A chained hash table using FNV-1a, which grows as it fills. Entries are keyed on name, type and class, ignoring case in the name. TTLs count down while a response is cached, and expired entries are evicted during lookups.
+**Cache:** A chained hash table using FNV-1a, which grows as it fills. Entries are keyed on name, type and class, ignoring case in the name. TTLs count down while a response is cached, and expired entries are evicted during lookups. Popular domains, ranked by a query count that decays over time, are refetched shortly before they expire, and the counts are saved to disk so they survive restarts.
 
 **Domain blocking:** Blocklists are loaded at startup into an open-addressing hash table. Each lookup checks the name and all of its parent domains, so blocking `example.com` also blocks `ads.example.com`. CNAME targets are checked too, which catches trackers hidden behind a first-party subdomain. Blocked names get an `NXDOMAIN` response.
 
@@ -48,6 +48,7 @@ dig @127.0.0.1 example.com
 | `-p [port]`    | Port to listen on                                         | `53`        |
 | `-b [address]` | IPv4 address to bind to. Use `0.0.0.0` for all interfaces | `127.0.0.1` |
 | `-l [file]`    | Hosts-style file of local records (`address name...`)     | None        |
+| `-c [file]`    | File the popular query counts are saved to                | `popular_counts.txt` |
 | `-h`           | Show usage and exit                                       |             |
 
 Any file placed in `blocklists/` is loaded at startup, with one domain per line and `#` for comments.
@@ -67,7 +68,6 @@ These are best-case figures: nearly all queries are cache hits for 20 domains, w
 ## Roadmap
 
 ### Caching
-- [ ] Prefetch popular domains shortly before their TTL expires
 - [ ] Serve stale answers when upstream servers can't be reached (RFC 8767)
 - [ ] Prime the root NS records into the cache at startup, so `dig +trace` works (RFC 8109)
 

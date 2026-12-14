@@ -30,7 +30,8 @@ typedef struct query {
     dns_question question; // Name currently being looked up
     dns_question original; // Name the client asked for
     time_t expires_at;
-    uint64_t start_time; // When the client's query arrived (monotonic ns), for timing
+    uint64_t start_time;     // When the client's query arrived (monotonic ns), for timing
+    bool background_refresh; // Used for refretching popular domains, don't send to client
 
     char servers[MAX_SERVERS][INET_ADDRSTRLEN];
     int server_count;
@@ -51,6 +52,7 @@ typedef struct query {
 int pending_add(const query *q);
 query *pending_find(uint16_t id);
 query *pending_find_client(const struct sockaddr_in *client, const uint16_t client_id);
+query *pending_find_question(const dns_question *question);
 void pending_remove(query *q);
 query *pending_next_expired(time_t now);
 time_t pending_earliest(void);

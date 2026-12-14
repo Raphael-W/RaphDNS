@@ -167,7 +167,7 @@ static const cache_entry *cache_entry_lookup(cache *c, const dns_question *q) {
 
 // Takes ownership of p and adds it to the cache, growing the cache if it's too full
 // p is freed instead if it can't be cached
-static void cache_entry_insert(cache *c, const dns_question *q, dns_record *r, const size_t record_count, const trust_level trust, const record_kind kind) {
+static void cache_entry_insert(cache *c, const dns_question *q, dns_record *r, const size_t record_count, const trust_level trust, const record_kind kind, const bool prefetched) {
     const uint64_t hash = key_hash(q);
     const uint32_t ttl = records_min_ttl(r, record_count);
 
@@ -199,6 +199,7 @@ static void cache_entry_insert(cache *c, const dns_question *q, dns_record *r, c
 
     e->trust = trust;
     e->kind = kind;
+    e->prefetched = prefetched;
 
     cache_entry *lookup = (cache_entry *)cache_entry_lookup(c, q);
     if (lookup) {
@@ -254,7 +255,7 @@ static bool record_matches_key(const dns_record *r, const dns_question *q) {
     return strcasecmp(r->name, q->name) == 0 && q->type == r->type && q->class == r->class;
 }
 
-static void insert_section(cache *c, const dns_packet *p, const dns_record *r, const size_t count, const trust_level trust, const char *zone) {
+static void insert_section(cache *c, const dns_packet *p, const dns_record *r, const size_t count, const trust_level trust, const char *zone, const bool prefetched) {
     if (count == 0) return;
     bool used[count];
     memset(used, 0, sizeof used);
@@ -300,7 +301,7 @@ static void insert_section(cache *c, const dns_packet *p, const dns_record *r, c
                 used[j] = true;
             }
         }
-        cache_entry_insert(c, &rrset_q, rrset, record_count, trust, KIND_POSITIVE);
+        cache_entry_insert(c, &rrset_q, rrset, record_count, trust, KIND_POSITIVE, prefetched);
     }
 }
 
@@ -370,7 +371,7 @@ void cache_free(cache *c) {
     c->entry_count = 0;
 }
 
-void cache_insert(cache *c, const dns_packet *p, const char *zone) {
+void cache_insert(cache *c, const dns_packet *p, const char *zone, const bool prefetched) {
     char cache_under[256];
     follow_cname_chain(p->question.name, p->answers, p->an_count, cache_under, sizeof cache_under);
 
@@ -401,68 +402,77 @@ void cache_insert(cache *c, const dns_packet *p, const char *zone) {
 
             dns_question key = {.type = nxdomain ? 0 : p->question.type, .class = p->question.class};
             strncpy(key.name, cache_under, sizeof key.name - 1);
-            cache_entry_insert(c, &key, soa_copy, 1, p->aa ? TRUST_ANSWER_AUTHORITATIVE : TRUST_ANSWER_NON_AUTHORITATIVE, nxdomain ? KIND_NXDOMAIN : KIND_NO_DATA);
+            cache_entry_insert(c, &key, soa_copy, 1, p->aa ? TRUST_ANSWER_AUTHORITATIVE : TRUST_ANSWER_NON_AUTHORITATIVE, nxdomain ? KIND_NXDOMAIN : KIND_NO_DATA, prefetched);
         } else free(soa_copy);
     }
 
-    insert_section(c, p, p->answers, p->an_count, p->aa ? TRUST_ANSWER_AUTHORITATIVE : TRUST_ANSWER_NON_AUTHORITATIVE, zone);
-    insert_section(c, p, p->authority, p->ns_count, TRUST_AUTHORITY, zone);
-    insert_section(c, p, p->additional, p->ar_count, TRUST_ADDITIONAL, zone);
+    insert_section(c, p, p->answers, p->an_count, p->aa ? TRUST_ANSWER_AUTHORITATIVE : TRUST_ANSWER_NON_AUTHORITATIVE, zone, prefetched);
+    insert_section(c, p, p->authority, p->ns_count, TRUST_AUTHORITY, zone, prefetched);
+    insert_section(c, p, p->additional, p->ar_count, TRUST_ADDITIONAL, zone, prefetched);
 }
 
-bool cache_lookup(cache *c, const dns_question *q, dns_packet *out, bool follow_cname_chain) {
-    dns_question cname_q = {.type = DNS_TYPE_CNAME, .class = q->class};
-    strncpy(cname_q.name, q->name, sizeof q->name);
+// Follows the cached CNAME chain starting at q's name, writing the name at the end of it into end
+// count gets how many CNAMEs were followed, and expiry the earliest expiry along the chain (0 if there were none)
+// Returns false if the chain is too long or loops
+static bool walk_cname_chain(cache *c, const dns_question *q, char *end, const size_t end_size, size_t *count, time_t *expiry) {
+    dns_question key = {.type = DNS_TYPE_CNAME, .class = q->class};
+    strncpy(key.name, q->name, sizeof key.name - 1);
+    *count = 0;
+    *expiry = 0;
+
+    const cache_entry *cname = cache_entry_lookup(c, &key);
+    while (cname && cname->kind == KIND_POSITIVE) {
+        if (*count == MAX_CNAME_REFERRALS) return false;
+        if (!*expiry || cname->expires_at < *expiry) *expiry = cname->expires_at;
+        record_rdata_name(cname->records, key.name, sizeof key.name);
+        cname = cache_entry_lookup(c, &key);
+        (*count)++;
+    }
+
+    strncpy(end, key.name, end_size - 1);
+    end[end_size - 1] = '\0';
+    return true;
+}
+
+// Returns the entry answering key, falling back to the NXDOMAIN entry for its name
+static const cache_entry *answer_entry_lookup(cache *c, dns_question key) {
+    const cache_entry *e = cache_entry_lookup(c, &key);
+    if (e) return e;
+    key.type = 0; // NXDOMAIN entries are stored under type 0, as they apply to every type
+    return cache_entry_lookup(c, &key);
+}
+
+bool cache_lookup(cache *c, const dns_question *q, dns_packet *out, bool *prefetched, bool follow_cname_chain) {
+    dns_question key = {.type = q->type, .class = q->class};
+    strncpy(key.name, q->name, sizeof key.name - 1);
     size_t cname_count = 0;
     out->answers = NULL;
 
     if (follow_cname_chain && q->type != DNS_TYPE_CNAME) { // Follow CNAME chain
-        // First pass only counts the chain, so answers can be allocated at the right size
-        const cache_entry *cname = cache_entry_lookup(c, &cname_q);
-        int cname_referrals_left = MAX_CNAME_REFERRALS;
-        while (cname && cname_referrals_left > 0) {
-            if (cname && cname->kind != KIND_POSITIVE) {
-                cname = NULL;
-                break;
-            }
-            record_rdata_name(cname->records, cname_q.name, sizeof cname_q.name);
-            cname = cache_entry_lookup(c, &cname_q);
-            cname_referrals_left--;
-        }
-        if (cname) return false; // Chain too long, or loops
+        // First pass only finds the end of the chain and counts it, so answers can be allocated at the right size
+        time_t chain_expiry;
+        if (!walk_cname_chain(c, q, key.name, sizeof key.name, &cname_count, &chain_expiry)) return false;
 
-        cname_count = MAX_CNAME_REFERRALS - cname_referrals_left;
         if (cname_count > 0) { // calloc(0) may return NULL without failing
             out->answers = calloc(cname_count, sizeof *out->answers);
             if (!out->answers) return false;
         }
-        strncpy(cname_q.name, q->name, sizeof q->name);
-        cname = cache_entry_lookup(c, &cname_q);
-        size_t n = 0;
-        while (cname) {
-            if (cname && cname->kind != KIND_POSITIVE) {
-                cname = NULL;
-                break;
-            }
-            if (copy_record(out->answers + n, cname->records) < 0) {
+
+        // Second pass copies the CNAMEs into answers
+        dns_question cname_q = {.type = DNS_TYPE_CNAME, .class = q->class};
+        strncpy(cname_q.name, q->name, sizeof cname_q.name - 1);
+        for (size_t n = 0; n < cname_count; n++) {
+            const cache_entry *cname = cache_entry_lookup(c, &cname_q);
+            if (!cname || copy_record(out->answers + n, cname->records) < 0) { // cname is NULL if it expired since the first pass
                 free_records(out->answers, n);
                 out->answers = NULL;
                 return false;
             }
             record_rdata_name(cname->records, cname_q.name, sizeof cname_q.name);
-            cname = cache_entry_lookup(c, &cname_q);
-            n++;
         }
     }
 
-    cname_q.type = q->type;
-
-    const cache_entry *result = cache_entry_lookup(c, &cname_q);
-    if (!result) { // NXDOMAIN entries are stored under type 0, as they apply to every type
-        dns_question nx_q = cname_q;
-        nx_q.type = 0;
-        result = cache_entry_lookup(c, &nx_q);
-    }
+    const cache_entry *result = answer_entry_lookup(c, key);
     if (!result) {
         free_records(out->answers, cname_count);
         out->answers = NULL;
@@ -487,6 +497,7 @@ bool cache_lookup(cache *c, const dns_question *q, dns_packet *out, bool follow_
             }
         }
         out->an_count = result->record_count + cname_count;
+        if (prefetched) *prefetched = result->prefetched;
         return true;
     }
 
@@ -509,10 +520,28 @@ bool cache_lookup(cache *c, const dns_question *q, dns_packet *out, bool follow_
         }
         out->an_count = cname_count;
         out->ns_count = result->record_count;
+        if (prefetched) *prefetched = result->prefetched;
         return true;
     }
 
     free_records(out->answers, cname_count);
     out->answers = NULL;
     return false;
+}
+
+// Returns when the cached answer to q stops being usable, or 0 if it isn't cached
+// Follows the CNAME chain like cache_lookup, so the answer expires when any link in the chain does
+time_t cache_lookup_expiry(cache *c, const dns_question *q) {
+    dns_question key = {.type = q->type, .class = q->class};
+    strncpy(key.name, q->name, sizeof key.name - 1);
+    size_t cname_count = 0;
+    time_t expiry = 0;
+
+    if (q->type != DNS_TYPE_CNAME && !walk_cname_chain(c, q, key.name, sizeof key.name, &cname_count, &expiry)) return 0;
+
+    const cache_entry *result = answer_entry_lookup(c, key);
+    if (!result) return 0;
+
+    if (!expiry || result->expires_at < expiry) expiry = result->expires_at;
+    return expiry;
 }

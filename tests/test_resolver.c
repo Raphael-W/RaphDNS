@@ -29,7 +29,7 @@ static void cache_records(cache *c, const char *qname, const uint16_t qtype, con
     dns_packet p = {.qr = 1, .aa = 1, .rcode = rcode, .qd_count = 1, .an_count = an_count, .answers = answers,
                     .ns_count = ns_count, .authority = authority, .question = {.type = qtype, .class = DNS_CLASS_IN}};
     strncpy(p.question.name, qname, sizeof p.question.name - 1);
-    cache_insert(c, &p, "");
+    cache_insert(c, &p, "", false);
 }
 
 // Returns a reply whose only answer is the CNAME www.example.com -> cdn.example.net

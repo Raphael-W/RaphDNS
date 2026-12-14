@@ -100,6 +100,41 @@ static void test_find_client_ignores_children(void) {
     pending_remove(child);
 }
 
+// FIND BY QUESTION
+static dns_question make_question(const char *name, const uint16_t type) {
+    dns_question q = {.type = type, .class = DNS_CLASS_IN};
+    strncpy(q.name, name, sizeof q.name - 1);
+    return q;
+}
+
+// Matches on the name the client asked for, as the name being looked up changes when CNAMEs are followed
+static void test_find_question_matches_original(void) {
+    const query in = {.original = make_question("www.example.com", DNS_TYPE_A),
+                      .question = make_question("cdn.example.net", DNS_TYPE_A)};
+    query *q = pending_find((uint16_t)pending_add(&in));
+
+    const dns_question asked = make_question("WWW.example.com", DNS_TYPE_A);
+    const dns_question followed = make_question("cdn.example.net", DNS_TYPE_A);
+    const dns_question other_type = make_question("www.example.com", DNS_TYPE_AAAA);
+    CHECK(pending_find_question(&asked) == q);
+    CHECK(pending_find_question(&followed) == NULL);
+    CHECK(pending_find_question(&other_type) == NULL);
+    pending_remove(q);
+    CHECK(pending_find_question(&asked) == NULL);
+}
+
+static void test_find_question_ignores_children(void) {
+    query parent_in = {.original = make_question("example.com", DNS_TYPE_A)};
+    query *parent = pending_find((uint16_t)pending_add(&parent_in));
+    pending_remove(parent); // Only the child stays in the table
+
+    const query child_in = {.original = make_question("ns1.example.com", DNS_TYPE_A), .parent = parent};
+    query *child = pending_find((uint16_t)pending_add(&child_in));
+    const dns_question q = make_question("ns1.example.com", DNS_TYPE_A);
+    CHECK(pending_find_question(&q) == NULL);
+    pending_remove(child);
+}
+
 // EXPIRY
 static void test_next_expired(void) {
     const query a_in = {.expires_at = 100};
@@ -140,6 +175,8 @@ int main(void) {
     RUN(test_full_table_rejects_add);
     RUN(test_find_client);
     RUN(test_find_client_ignores_children);
+    RUN(test_find_question_matches_original);
+    RUN(test_find_question_ignores_children);
     RUN(test_next_expired);
     RUN(test_earliest);
 

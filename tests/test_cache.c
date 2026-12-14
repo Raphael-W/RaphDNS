@@ -1,7 +1,9 @@
 #include "cache.h"
 #include "harness.h"
+#include "helpers.h"
 
 #include <string.h>
+#include <time.h>
 
 // FIXTURES
 // cache_insert copies what it keeps, so packets and records can live on the stack
@@ -37,14 +39,14 @@ static void insert_a(cache *c, const char *name, const uint32_t ttl, const bool 
     dns_record answer = record(name, DNS_TYPE_A, ttl, ip, 4);
     const dns_packet p = {.qr = 1, .aa = aa, .qd_count = 1, .an_count = 1, .answers = &answer,
                           .question = make_question(name, DNS_TYPE_A, DNS_CLASS_IN)};
-    cache_insert(c, &p, zone);
+    cache_insert(c, &p, zone, false);
 }
 
 // Returns true if the cache answers name A with exactly one record holding ip
 static bool lookup_a_is(cache *c, const char *name, const uint8_t *ip) {
     const dns_question q = make_question(name, DNS_TYPE_A, DNS_CLASS_IN);
     dns_packet out = {0};
-    if (!cache_lookup(c, &q, &out, true)) return false;
+    if (!cache_lookup(c, &q, &out, NULL, true)) return false;
     const bool match = out.an_count == 1 && out.answers[0].rdlength == 4 && memcmp(out.answers[0].rdata, ip, 4) == 0;
     free_dns_packet(&out);
     return match;
@@ -54,7 +56,7 @@ static bool lookup_a_is(cache *c, const char *name, const uint8_t *ip) {
 static bool lookup_hits(cache *c, const char *name, const uint16_t type) {
     const dns_question q = make_question(name, type, DNS_CLASS_IN);
     dns_packet out = {0};
-    const bool hit = cache_lookup(c, &q, &out, true);
+    const bool hit = cache_lookup(c, &q, &out, NULL, true);
     if (hit) free_dns_packet(&out);
     return hit;
 }
@@ -106,7 +108,7 @@ static void test_insert_then_lookup_hits(void) {
 
     const dns_question q = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN);
     dns_packet out = {0};
-    REQUIRE(cache_lookup(&c, &q, &out, true));
+    REQUIRE(cache_lookup(&c, &q, &out, NULL, true));
     CHECK(out.an_count == 1);
     if (out.an_count == 1) {
         CHECK(strcmp(out.answers[0].name, "example.com") == 0);
@@ -134,7 +136,7 @@ static void test_lookup_mismatch_misses(void) {
 
     const dns_question other_class = make_question("example.com", DNS_TYPE_A, DNS_CLASS_CH);
     dns_packet out = {0};
-    CHECK(!cache_lookup(&c, &other_class, &out, true));
+    CHECK(!cache_lookup(&c, &other_class, &out, NULL, true));
     cache_free(&c);
 }
 
@@ -147,12 +149,12 @@ static void test_each_rrset_cached_separately(void) {
     const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 2, .answers = answers,
                           .ns_count = 1, .authority = &ns,
                           .question = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN)};
-    cache_insert(&c, &p, "");
+    cache_insert(&c, &p, "", false);
     CHECK(c.entry_count == 2);
 
     const dns_question q = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN);
     dns_packet out = {0};
-    REQUIRE(cache_lookup(&c, &q, &out, true));
+    REQUIRE(cache_lookup(&c, &q, &out, NULL, true));
     CHECK(out.an_count == 2);
     free_dns_packet(&out);
     CHECK(lookup_hits(&c, "example.com", DNS_TYPE_NS));
@@ -166,11 +168,11 @@ static void test_lookup_follows_cname_chain(void) {
                             record("cdn.example.net", DNS_TYPE_A, 300, IP_1, 4)};
     const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 2, .answers = answers,
                           .question = make_question("www.example.com", DNS_TYPE_A, DNS_CLASS_IN)};
-    cache_insert(&c, &p, "");
+    cache_insert(&c, &p, "", false);
 
     const dns_question q = make_question("www.example.com", DNS_TYPE_A, DNS_CLASS_IN);
     dns_packet out = {0};
-    REQUIRE(cache_lookup(&c, &q, &out, true));
+    REQUIRE(cache_lookup(&c, &q, &out, NULL, true));
     CHECK(out.an_count == 2);
     if (out.an_count == 2) {
         CHECK(out.answers[0].type == DNS_TYPE_CNAME);
@@ -191,7 +193,7 @@ static void test_zero_ttl_not_cached(void) {
 static void test_packet_without_records_not_cached(void) {
     cache c = cache_create(8);
     const dns_packet p = {.qr = 1, .qd_count = 1, .question = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN)};
-    cache_insert(&c, &p, "");
+    cache_insert(&c, &p, "", false);
     CHECK(c.entry_count == 0);
     cache_free(&c);
 }
@@ -204,7 +206,7 @@ static void test_opt_ttl_ignored(void) {
     const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 1, .answers = &answer,
                           .ar_count = 1, .additional = &opt,
                           .question = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN)};
-    cache_insert(&c, &p, "");
+    cache_insert(&c, &p, "", false);
     CHECK(c.entry_count == 1);
     cache_free(&c);
 }
@@ -229,11 +231,11 @@ static void test_soa_ttl_clamped_to_minimum(void) {
     const dns_packet p = {.qr = 1, .aa = 1, .rcode = DNS_RCODE_NXDOMAIN, .qd_count = 1, .ns_count = 1,
                           .authority = &soa,
                           .question = make_question("missing.example.com", DNS_TYPE_A, DNS_CLASS_IN)};
-    cache_insert(&c, &p, "example.com");
+    cache_insert(&c, &p, "example.com", false);
 
     const dns_question q = make_question("missing.example.com", DNS_TYPE_A, DNS_CLASS_IN);
     dns_packet out = {0};
-    REQUIRE(cache_lookup(&c, &q, &out, true));
+    REQUIRE(cache_lookup(&c, &q, &out, NULL, true));
     CHECK(out.rcode == DNS_RCODE_NXDOMAIN);
     CHECK(out.an_count == 0);
     CHECK(out.ns_count == 1 && out.authority[0].ttl <= 60);
@@ -248,7 +250,7 @@ static void test_nxdomain_answers_every_type(void) {
     const dns_packet p = {.qr = 1, .aa = 1, .rcode = DNS_RCODE_NXDOMAIN, .qd_count = 1, .ns_count = 1,
                           .authority = &soa,
                           .question = make_question("missing.example.com", DNS_TYPE_A, DNS_CLASS_IN)};
-    cache_insert(&c, &p, "example.com");
+    cache_insert(&c, &p, "example.com", false);
     CHECK(lookup_hits(&c, "missing.example.com", DNS_TYPE_AAAA));
     cache_free(&c);
 }
@@ -260,11 +262,11 @@ static void test_nodata_only_answers_its_type(void) {
     const dns_packet p = {.qr = 1, .aa = 1, .rcode = DNS_RCODE_NOERROR, .qd_count = 1, .ns_count = 1,
                           .authority = &soa,
                           .question = make_question("example.com", DNS_TYPE_AAAA, DNS_CLASS_IN)};
-    cache_insert(&c, &p, "example.com");
+    cache_insert(&c, &p, "example.com", false);
 
     const dns_question q = make_question("example.com", DNS_TYPE_AAAA, DNS_CLASS_IN);
     dns_packet out = {0};
-    REQUIRE(cache_lookup(&c, &q, &out, true));
+    REQUIRE(cache_lookup(&c, &q, &out, NULL, true));
     CHECK(out.rcode == DNS_RCODE_NOERROR && out.an_count == 0);
     free_dns_packet(&out);
     CHECK(!lookup_hits(&c, "example.com", DNS_TYPE_MX));
@@ -281,7 +283,7 @@ static void test_out_of_zone_records_dropped(void) {
     const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 2, .answers = answers,
                           .ns_count = 1, .authority = &ns,
                           .question = make_question("www.example.com", DNS_TYPE_A, DNS_CLASS_IN)};
-    cache_insert(&c, &p, "example.com");
+    cache_insert(&c, &p, "example.com", false);
 
     CHECK(lookup_a_is(&c, "www.example.com", IP_1));
     CHECK(!lookup_hits(&c, "www.victim.org", DNS_TYPE_A));
@@ -313,7 +315,7 @@ static void test_out_of_zone_soa_not_cached_as_negative(void) {
     const dns_packet p = {.qr = 1, .aa = 1, .rcode = DNS_RCODE_NXDOMAIN, .qd_count = 1, .ns_count = 1,
                           .authority = &soa,
                           .question = make_question("www.victim.org", DNS_TYPE_A, DNS_CLASS_IN)};
-    cache_insert(&c, &p, "example.com");
+    cache_insert(&c, &p, "example.com", false);
     CHECK(!lookup_hits(&c, "www.victim.org", DNS_TYPE_A));
     CHECK(c.entry_count == 0);
     cache_free(&c);
@@ -328,7 +330,7 @@ static void test_only_glue_additionals_cached(void) {
     const dns_packet p = {.qr = 1, .qd_count = 1, .ns_count = 1, .authority = &ns,
                           .ar_count = 2, .additional = additional,
                           .question = make_question("www.example.com", DNS_TYPE_A, DNS_CLASS_IN)};
-    cache_insert(&c, &p, "");
+    cache_insert(&c, &p, "", false);
     CHECK(lookup_a_is(&c, "ns1.example.com", IP_1));
     CHECK(!lookup_hits(&c, "other.example.com", DNS_TYPE_A));
     cache_free(&c);
@@ -372,8 +374,136 @@ static void test_glue_does_not_replace_answer(void) {
     const dns_packet referral = {.qr = 1, .qd_count = 1, .ns_count = 1, .authority = &ns,
                                  .ar_count = 1, .additional = &glue,
                                  .question = make_question("www.example.com", DNS_TYPE_A, DNS_CLASS_IN)};
-    cache_insert(&c, &referral, "");
+    cache_insert(&c, &referral, "", false);
     CHECK(lookup_a_is(&c, "ns1.example.com", IP_1));
+    cache_free(&c);
+}
+
+// PREFETCHING
+// Inserts a reply to www.example.com A that goes through a CNAME to cdn.example.net
+static void insert_cname_chain(cache *c, const uint32_t cname_ttl, const uint32_t a_ttl) {
+    dns_record answers[] = {record("www.example.com", DNS_TYPE_CNAME, cname_ttl, CDN_EXAMPLE_NET, sizeof CDN_EXAMPLE_NET),
+                            record("cdn.example.net", DNS_TYPE_A, a_ttl, IP_1, 4)};
+    const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 2, .answers = answers,
+                          .question = make_question("www.example.com", DNS_TYPE_A, DNS_CLASS_IN)};
+    cache_insert(c, &p, "", false);
+}
+
+// Inserts an NXDOMAIN reply for name, whose SOA has a minimum of 60
+static void insert_nxdomain(cache *c, const char *name, const bool prefetched) {
+    dns_record soa = record("example.com", DNS_TYPE_SOA, 3600, SOA, sizeof SOA);
+    const dns_packet p = {.qr = 1, .aa = 1, .rcode = DNS_RCODE_NXDOMAIN, .qd_count = 1, .ns_count = 1,
+                          .authority = &soa, .question = make_question(name, DNS_TYPE_A, DNS_CLASS_IN)};
+    cache_insert(c, &p, "example.com", prefetched);
+}
+
+// Returns whether the cached answer to name A came from a prefetch. Sets *hit to whether there was one
+static bool lookup_prefetched(cache *c, const char *name, bool *hit) {
+    const dns_question q = make_question(name, DNS_TYPE_A, DNS_CLASS_IN);
+    dns_packet out = {0};
+    bool prefetched = false;
+    *hit = cache_lookup(c, &q, &out, &prefetched, true);
+    if (*hit) free_dns_packet(&out);
+    return prefetched;
+}
+
+static void test_lookup_reports_prefetched(void) {
+    cache c = cache_create(8);
+    insert_a(&c, "client.com", 300, true, IP_1, "");
+
+    dns_record answer = record("prefetch.com", DNS_TYPE_A, 300, IP_2, 4);
+    const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 1, .answers = &answer,
+                          .question = make_question("prefetch.com", DNS_TYPE_A, DNS_CLASS_IN)};
+    cache_insert(&c, &p, "", true);
+
+    bool hit;
+    CHECK(!lookup_prefetched(&c, "client.com", &hit) && hit);
+    CHECK(lookup_prefetched(&c, "prefetch.com", &hit) && hit);
+    cache_free(&c);
+}
+
+static void test_negative_lookup_reports_prefetched(void) {
+    cache c = cache_create(8);
+    insert_nxdomain(&c, "client.example.com", false);
+    insert_nxdomain(&c, "prefetch.example.com", true);
+
+    bool hit;
+    CHECK(!lookup_prefetched(&c, "client.example.com", &hit) && hit);
+    CHECK(lookup_prefetched(&c, "prefetch.example.com", &hit) && hit);
+    cache_free(&c);
+}
+
+// A refetch replaces the entry, so its flag follows whichever reply came last
+static void test_replacing_entry_updates_prefetched(void) {
+    cache c = cache_create(8);
+    dns_record answer = record("example.com", DNS_TYPE_A, 300, IP_1, 4);
+    const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 1, .answers = &answer,
+                          .question = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN)};
+
+    bool hit;
+    cache_insert(&c, &p, "", false);
+    CHECK(!lookup_prefetched(&c, "example.com", &hit) && hit);
+    cache_insert(&c, &p, "", true);
+    CHECK(lookup_prefetched(&c, "example.com", &hit) && hit);
+    cache_insert(&c, &p, "", false);
+    CHECK(!lookup_prefetched(&c, "example.com", &hit) && hit);
+    cache_free(&c);
+}
+
+// EXPIRY LOOKUP
+static void test_expiry_of_uncached_is_zero(void) {
+    cache c = cache_create(8);
+    const dns_question q = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN);
+    CHECK(cache_lookup_expiry(&c, &q) == 0);
+    cache_free(&c);
+}
+
+// Times are compared with a little leeway, as a slow run could tick over a second
+static bool expiry_near(const time_t expiry, const time_t expected) {
+    return expiry >= expected - 2 && expiry <= expected + 2;
+}
+
+static void test_expiry_of_cached_answer(void) {
+    cache c = cache_create(8);
+    insert_a(&c, "example.com", 300, true, IP_1, "");
+    const dns_question q = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN);
+    CHECK(expiry_near(cache_lookup_expiry(&c, &q), now_seconds() + 300));
+    cache_free(&c);
+}
+
+// An answer behind a CNAME is cached under the target, and stops being usable when any link expires
+static void test_expiry_follows_cname_chain(void) {
+    cache c = cache_create(8);
+    insert_cname_chain(&c, 100, 300);
+    const dns_question q = make_question("www.example.com", DNS_TYPE_A, DNS_CLASS_IN);
+    CHECK(expiry_near(cache_lookup_expiry(&c, &q), now_seconds() + 100));
+    cache_free(&c);
+
+    c = cache_create(8);
+    insert_cname_chain(&c, 300, 100);
+    CHECK(expiry_near(cache_lookup_expiry(&c, &q), now_seconds() + 100));
+    cache_free(&c);
+}
+
+// A CNAME whose target isn't cached has no usable answer yet
+static void test_expiry_of_dangling_cname_is_zero(void) {
+    cache c = cache_create(8);
+    dns_record cname = record("www.example.com", DNS_TYPE_CNAME, 300, CDN_EXAMPLE_NET, sizeof CDN_EXAMPLE_NET);
+    const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 1, .answers = &cname,
+                          .question = make_question("www.example.com", DNS_TYPE_CNAME, DNS_CLASS_IN)};
+    cache_insert(&c, &p, "", false);
+
+    const dns_question q = make_question("www.example.com", DNS_TYPE_A, DNS_CLASS_IN);
+    CHECK(cache_lookup_expiry(&c, &q) == 0);
+    cache_free(&c);
+}
+
+// NXDOMAIN is stored under type 0, but is still found when asking for a real type
+static void test_expiry_finds_nxdomain(void) {
+    cache c = cache_create(8);
+    insert_nxdomain(&c, "missing.example.com", false);
+    const dns_question q = make_question("missing.example.com", DNS_TYPE_AAAA, DNS_CLASS_IN);
+    CHECK(expiry_near(cache_lookup_expiry(&c, &q), now_seconds() + 60)); // SOA minimum
     cache_free(&c);
 }
 
@@ -446,6 +576,16 @@ int main(void) {
     RUN(test_non_aa_answer_replaced_by_aa);
     RUN(test_equal_trust_answer_replaced);
     RUN(test_glue_does_not_replace_answer);
+
+    RUN(test_lookup_reports_prefetched);
+    RUN(test_negative_lookup_reports_prefetched);
+    RUN(test_replacing_entry_updates_prefetched);
+
+    RUN(test_expiry_of_uncached_is_zero);
+    RUN(test_expiry_of_cached_answer);
+    RUN(test_expiry_follows_cname_chain);
+    RUN(test_expiry_of_dangling_cname_is_zero);
+    RUN(test_expiry_finds_nxdomain);
 
     RUN(test_grows_when_load_factor_reached);
     RUN(test_entries_found_after_resize);

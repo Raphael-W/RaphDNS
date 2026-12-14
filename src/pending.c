@@ -1,5 +1,6 @@
 #include "pending.h"
 #include <stdlib.h>
+#include <string.h>
 
 static query table[PENDING_SIZE];
 static size_t used = 0;
@@ -35,6 +36,17 @@ query *pending_find_client(const struct sockaddr_in *client, const uint16_t clie
         if (q->in_use && !q->parent && q->client_id == client_id &&
             q->client.sin_addr.s_addr == client->sin_addr.s_addr &&
             q->client.sin_port == client->sin_port) {
+            return q;
+        }
+    }
+    return NULL;
+}
+
+query *pending_find_question(const dns_question *question) {
+    for (int i = 0; i < PENDING_SIZE; i++) {
+        query *q = &table[i];
+        if (q->in_use && !q->parent && strcasecmp(q->original.name, question->name) == 0 &&
+            q->original.class == question->class && q->original.type == question->type) {
             return q;
         }
     }
