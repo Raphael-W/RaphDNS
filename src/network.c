@@ -88,10 +88,45 @@ static void format_duration(const uint64_t ns, char *out, const size_t len) {
     else snprintf(out, len, "%llu s", (unsigned long long)(ns / 1000000000));
 }
 
+// TEMP PREFETCH STATS: counts client query outcomes, to measure how much traffic prefetching serves. Remove after testing
+static struct {
+    unsigned long total, prefetch, cache, resolved, local, blocked, other, refetches;
+} temp_stats;
+
+// TEMP PREFETCH STATS: tallies one client query outcome, from the same status and detail that get logged
+static void temp_stats_count(const char *status, const char *detail) {
+    temp_stats.total++;
+    if (strcmp(status, "Answered") == 0) {
+        if (detail && strcmp(detail, "from prefetch") == 0) temp_stats.prefetch++;
+        else temp_stats.cache++;
+    }
+    else if (strcmp(status, "Resolved") == 0) temp_stats.resolved++;
+    else if (strcmp(status, "Local") == 0) temp_stats.local++;
+    else if (strcmp(status, "Blocked") == 0) temp_stats.blocked++;
+    else temp_stats.other++;
+}
+
+// TEMP PREFETCH STATS: prints the totals so far, as counts and percentages of all client queries
+static void temp_stats_print(void) {
+    const double t = temp_stats.total ? (double)temp_stats.total : 1;
+    log_message("STATS: ", LOG_GREEN,
+                "%lu queries | prefetch %lu (%.1f%%) | cache %lu (%.1f%%) | resolved %lu (%.1f%%) | "
+                "local %lu (%.1f%%) | blocked %lu (%.1f%%) | other %lu (%.1f%%) | refetches sent %lu",
+                temp_stats.total,
+                temp_stats.prefetch, 100 * temp_stats.prefetch / t,
+                temp_stats.cache, 100 * temp_stats.cache / t,
+                temp_stats.resolved, 100 * temp_stats.resolved / t,
+                temp_stats.local, 100 * temp_stats.local / t,
+                temp_stats.blocked, 100 * temp_stats.blocked / t,
+                temp_stats.other, 100 * temp_stats.other / t,
+                temp_stats.refetches);
+}
+
 // Logs the outcome of a query, if verbose, with how long it took in a fixed-width column after the timestamp
 // Nothing depends on the terminal width, so lines stay aligned when the window is resized or output is redirected
 // question can be NULL if there isn't a usable one, and detail can be NULL if there's nothing to add
 static void log_query(const char *colour, const char *status, const dns_question *question, const char *detail, const uint64_t elapsed) {
+    temp_stats_count(status, detail); // TEMP PREFETCH STATS
     if (!verbose) return;
     const char *type = question ? dns_type_name(question->type) : "-";
     const char *name = question ? question->name : "";
@@ -527,7 +562,7 @@ static time_t popular_refetch_expiring(heap *h, cache *c, int up_sock) {
                     if (resolver_start(c, pq, out, sizeof out, &out_len, next_ip) != RESOLVE_SEND ||
                         !send_to_server(up_sock, next_ip, out, out_len)) {
                         pending_remove(pq);
-                    }
+                    } else temp_stats.refetches++; // TEMP PREFETCH STATS
                 }
             }
         } else earliest_expiry = earliest(earliest_expiry, expiry - REFETCH_THRESHOLD_SECS);
@@ -604,6 +639,7 @@ int network_listen(const int port, const char *ip, list *blocklist, local_record
             last_popular_refresh = now_seconds();
             popular_rescan = true;
             save_query_counts(&qc, counts_path);
+            temp_stats_print(); // TEMP PREFETCH STATS
         }
 
         if (popular_rescan || (popular_earliest_expiry && now_seconds() >= popular_earliest_expiry)) {
@@ -615,6 +651,7 @@ int network_listen(const int port, const char *ip, list *blocklist, local_record
     }
 
     save_query_counts(&qc, counts_path);
+    temp_stats_print(); // TEMP PREFETCH STATS
     close(sock);
     close(up_sock);
     free(h.questions);
