@@ -42,6 +42,27 @@ static void save_query_counts(const query_counts *qc, const char *path) {
     if (!query_counts_save(qc, path)) log_message("WARNING: ", LOG_YELLOW, "Couldn't save query counts to %s", path);
 }
 
+static bool subnet_contains(struct in_addr ip, struct in_addr network, int prefix_len) {
+    if (prefix_len < 0 || prefix_len > 32) return false;
+    if (prefix_len == 0) return true;
+    uint32_t mask = htonl(UINT32_MAX << (32 - prefix_len));
+    return (ip.s_addr & mask) == (network.s_addr & mask);
+}
+
+static bool is_private_client(struct in_addr client) {
+    struct in_addr net;
+    inet_pton(AF_INET, "10.0.0.0", &net);
+    const bool in_10_range = subnet_contains(client, net, 8);
+    inet_pton(AF_INET, "172.16.0.0", &net);
+    const bool in_172_range = subnet_contains(client, net, 12);
+    inet_pton(AF_INET, "192.168.0.0", &net);
+    const bool in_192_range = subnet_contains(client, net, 16);
+    inet_pton(AF_INET, "127.0.0.0", &net);
+    const bool loopback = subnet_contains(client, net, 8);
+
+    return in_10_range || in_172_range || in_192_range || loopback;
+}
+
 // Returns the name of a DNS type, for logging
 static const char *dns_type_name(const uint16_t type) {
     switch (type) {
@@ -325,7 +346,7 @@ static int write_reply(uint8_t *out, const size_t limit, dns_packet reply) {
 }
 
 // Reads all waiting client packets: answers each query from the cache, or starts resolving it if it isn't cached
-static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, list *blocklist, local_records *l_records) {
+static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, list *blocklist, local_records *l_records, const bool allow_all_clients) {
     // Fetches all packets until EAGAIN (no more to fetch)
     for (;;) {
         uint8_t buf[BUF_SIZE];
@@ -339,6 +360,10 @@ static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, lis
         if (n < 0) {
             if (errno != EAGAIN && errno != EWOULDBLOCK) perror("recvfrom");
             break;
+        }
+
+        if (!allow_all_clients && !is_private_client(client.sin_addr)) {
+            continue;
         }
 
         // Only standard queries are supported.
@@ -584,7 +609,7 @@ static time_t popular_refetch_expiring(heap *h, cache *c, int up_sock) {
 
 // Creates both sockets, then polls them forever, handling queries, responses and timeouts
 // Returns 1 if a socket can't be opened
-int network_listen(const int port, const char *ip, list *blocklist, local_records *l_records, const char *counts_path, const bool log_queries) {
+int network_listen(const int port, const char *ip, list *blocklist, local_records *l_records, const char *counts_path, const bool log_queries, const bool allow_all_clients) {
     verbose = log_queries;
 
     cache c = cache_create(8);
@@ -644,7 +669,7 @@ int network_listen(const int port, const char *ip, list *blocklist, local_record
             continue;
         }
 
-        if (fds[0].revents & POLLIN) handle_client(sock, up_sock, &c, &qc, blocklist, l_records);
+        if (fds[0].revents & POLLIN) handle_client(sock, up_sock, &c, &qc, blocklist, l_records, allow_all_clients);
         if (fds[1].revents & POLLIN) handle_upstream(up_sock, sock, &c, blocklist, &popular_rescan);
         if (now_seconds() >= next_refresh) {
             popular_refresh(&c, &qc, &h, DECAY_FACTOR);

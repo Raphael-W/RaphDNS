@@ -71,9 +71,10 @@ int main(int argc, char *argv[]) {
     char *local = 0;
     int opt;
     char *counts_path = DEFAULT_COUNTS_FILE;
+    bool allow_all_clients = false;
 
-    // "vp:b:l:c:h" -> -v (flag), -p <arg>, -b <arg>, -l <arg>, -c <arg>, -h (flag)
-    while ((opt = getopt(argc, argv, "vp:b:l:c:h")) != -1) {
+    // "vp:b:l:c:h" -> -v (flag), -p <arg>, -b <arg>, -l <arg>, -c <arg>, -a (flag), -h (flag)
+    while ((opt = getopt(argc, argv, "vp:b:l:c:ah")) != -1) {
         switch (opt) {
         case 'v':
             verbose = true;
@@ -90,8 +91,11 @@ int main(int argc, char *argv[]) {
         case 'c':
             counts_path = optarg;
             break;
+        case 'a':
+            allow_all_clients = true;
+            break;
         case 'h':
-            printf("usage: %s [-v] [-p port] [-b address] [-l local_records_file] [-c query_counts_file]\n", argv[0]);
+            printf("usage: %s [-v] [-p port] [-b address] [-l local_records_file] [-c query_counts_file] [-a]\n", argv[0]);
             return 0;
         case '?': // unknown option or missing argument (getopt already printed an error)
         default:
@@ -143,7 +147,7 @@ int main(int argc, char *argv[]) {
     }
 
     // --- BEGIN LISTENING ---
-    const int status = network_listen(port, ip, l, r, counts_path, verbose);
+    const int status = network_listen(port, ip, l, r, counts_path, verbose, allow_all_clients);
 
     return status;
 }
