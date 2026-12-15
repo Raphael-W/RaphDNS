@@ -68,6 +68,13 @@ Measured on an Apple M4 Pro with the client and server on the same machine, over
 
 These are best-case figures: nearly all queries are cache hits for 20 domains, with no network between client and server.
 
+In real use on a Raspberry Pi ( >30 hours and >60,000 queries):
+- **39.4%** of queries were prefetched (popular domains)
+- **20.0%** were answered from the regular cache.
+- **31.6%** needed resolving
+- **8.2%** were blocked.
+- **0.8%** were from local + other
+
 ## Roadmap
 
 ### Caching
