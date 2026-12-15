@@ -7,6 +7,7 @@
 - Blocks ads, trackers and malware using [HaGeZi's Multi PRO](https://github.com/hagezi/dns-blocklists) blocklist of around 250,000 domains
 - Answers local names like `nas.home.arpa` from a hosts-style file, including reverse lookups
 - Caches answers until their TTL expires
+- Prefetches popular domains before they expire, so they can be answered from the cache
 - Handles many lookups at once on a single thread
 - Logs every query with `-v`, colour-coded by outcome
 
@@ -20,7 +21,7 @@ When a query arrives, the server checks the blocklist, then the cache, and only 
 
 **Event loop:** A single thread uses `poll()` and non-blocking sockets to handle many lookups at once, so a slow nameserver never holds up other clients. In-flight queries are kept in a fixed-size table, each with its own timeout. Replies are only accepted if the query ID, source address and question all match, which makes spoofing harder.
 
-**Cache:** A chained hash table using FNV-1a, which grows as it fills. Entries are keyed on name, type and class, ignoring case in the name. TTLs count down while a response is cached, and expired entries are evicted during lookups. Popular domains, ranked by a query count that decays over time, are refetched shortly before they expire, and the counts are saved to disk so they survive restarts.
+**Cache:** A chained hash table using FNV-1a, which grows as it fills. Entries are keyed on name, type and class, ignoring case in the name. TTLs count down while a response is cached, and expired entries are evicted during lookups. Popular domains, ranked by a query count that decays over time, are prefetched shortly before they expire, and the counts are saved to disk so they survive restarts.
 
 **Domain blocking:** Blocklists are loaded at startup into an open-addressing hash table. Each lookup checks the name and all of its parent domains, so blocking `example.com` also blocks `ads.example.com`. CNAME targets are checked too, which catches trackers hidden behind a first-party subdomain. Blocked names get an `NXDOMAIN` response.
 
