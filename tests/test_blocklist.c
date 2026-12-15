@@ -162,38 +162,6 @@ static void test_load_several_files(void) {
     list_free(l);
 }
 
-// DIRECTORIES
-// Loads regular files, but skips hidden files and subdirectories
-static void test_load_directory(void) {
-    char dir[PATH_MAX];
-    REQUIRE(FORMAT(dir, "%s/lists", tmp_dir));
-    mkdir(dir, 0700);
-
-    char sub[PATH_MAX];
-    REQUIRE(FORMAT(sub, "%s/nested", dir));
-    mkdir(sub, 0700);
-
-    write_file("lists/ads.txt", "ads.com\n");
-    write_file("lists/trackers.txt", "tracker.net\n");
-    write_file("lists/.hidden", "hidden.com\n");
-
-    list *l = list_create(8);
-    CHECK(load_blocklists(dir, l) == 0);
-    CHECK(list_blocks("ads.com", l));
-    CHECK(list_blocks("tracker.net", l));
-    CHECK(!list_blocks("hidden.com", l));
-    CHECK(l->buf_count == 2);
-    list_free(l);
-}
-
-static void test_load_missing_directory_fails(void) {
-    char dir[PATH_MAX];
-    REQUIRE(FORMAT(dir, "%s/no-such-dir", tmp_dir));
-    list *l = list_create(8);
-    CHECK(load_blocklists(dir, l) == -1);
-    list_free(l);
-}
-
 int main(void) {
     const char *base = getenv("TMPDIR");
     snprintf(tmp_dir, sizeof tmp_dir, "%s/dns_blocklist_XXXXXX", base && *base ? base : "/tmp");
@@ -213,9 +181,6 @@ int main(void) {
     RUN(test_grows_when_load_factor_reached);
     RUN(test_load_missing_file_fails);
     RUN(test_load_several_files);
-
-    RUN(test_load_directory);
-    RUN(test_load_missing_directory_fails);
 
     remove_dir(tmp_dir);
     printf("\n%d/%d checks passed\n", checks - failures, checks);

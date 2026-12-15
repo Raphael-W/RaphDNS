@@ -5,7 +5,7 @@
 
 DNS_BIN="$1"
 PORT=15353
-BLOCKED="ads.10click.com" # From blocklists/
+BLOCKED="ads.10click.com" # From blocklist.txt
 
 if ! command -v dig > /dev/null; then
     echo "dig not found, skipping"

@@ -1,122 +1,104 @@
-#include <arpa/inet.h>
-#include <libgen.h>
-#include <limits.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/errno.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "blocklist.h"
+#include "config.h"
 #include "local.h"
 #include "network.h"
 
-#define DEFAULT_PORT 53
-#define DEFAULT_ADDRESS "127.0.0.1"
+#define USAGE "usage: %s [-v] [-a subnet]... [-p port] [-b address] [-l local_records_file] [-c query_counts_file] [-d blocklist_file]... [-f config_file]\n"
 
-// Returns the port as an int so that -1 can signal an invalid port
-static int parse_port(const char *port_str) {
-    char *end;
-    errno = 0;
-    long long_p = strtol(port_str, &end, 10);
+// A config option given on the command line, kept until the config file has been read so it can override it
+typedef struct {
+    char flag;
+    const char *key;
+    const char *value;
+} cli_option;
 
-    if (end == port_str) return -1;              // no digits at all ("abc", "")
-    if (*end != '\0') return -1;                 // trailing junk ("12abc")
-    if (errno == ERANGE) return -1;              // overflowed long
-    if (long_p < 1 || long_p > 65535) return -1; // outside of port range (uint16)
-
-    return (int)long_p;
+// Returns the config key a flag sets, or NULL if it doesn't set one
+static const char *flag_key(const int flag) {
+    switch (flag) {
+    case 'v': return "verbose";
+    case 'a': return "allow";
+    case 'p': return "port";
+    case 'b': return "interface";
+    case 'l': return "local-records";
+    case 'c': return "counts-file";
+    case 'd': return "blocklist";
+    default: return NULL;
+    }
 }
 
-// Returns whether the query counts can be saved to path, and loaded from it if it already exists
-// Prints why not if they can't, so the server fails at startup rather than at its first save
-static bool counts_path_usable(const char *path) {
-    if (*path == '\0') {
-        fprintf(stderr, "Invalid query counts file: Path is empty\n");
-        return false;
-    }
+// Builds the config from the defaults, then the config file, then the command line, each overriding the last
+// The config file is only read if given with -f. Returns false (printing why) if anything is invalid
+static bool build_config(config *cfg, const int argc, char *argv[]) {
+    // Options are collected first, so they can be applied after the config file
+    cli_option *options = malloc(argc * sizeof *options);
+    if (!options) return false;
+    size_t option_count = 0;
+    const char *config_path = NULL;
 
-    // Saving writes path.tmp first, which must also fit
-    char dir[PATH_MAX];
-    if (strlen(path) + strlen(".tmp") >= sizeof dir) {
-        fprintf(stderr, "Invalid query counts file: Path is too long\n");
-        return false;
-    }
-    strcpy(dir, path); // dirname may modify its argument, so it gets a copy
-
-    // Saving creates path.tmp in the directory then renames it, which needs write and search permission
-    const char *parent = dirname(dir);
-    if (access(parent, W_OK | X_OK) != 0) {
-        fprintf(stderr, "Invalid query counts file: Can't write to %s: %s\n", parent, strerror(errno));
-        return false;
-    }
-
-    // A missing file is fine, as it's created at the first save
-    if (access(path, F_OK) == 0 && access(path, R_OK) != 0) {
-        fprintf(stderr, "Invalid query counts file: Can't read %s: %s\n", path, strerror(errno));
-        return false;
-    }
-    return true;
-}
-
-// Seeds rand() and runs the server on PORT, logging every query if passed -v. Returns its exit status
-int main(int argc, char *argv[]) {
-    srand(time(NULL)); // Randomise rand() calls
-
-    bool verbose = false;
-    char *port_str = 0;
-    char *ip = 0;
-    char *local = 0;
     int opt;
-    char *counts_path = DEFAULT_COUNTS_FILE;
-    bool allow_all_clients = false;
-
-    // "vp:b:l:c:h" -> -v (flag), -p <arg>, -b <arg>, -l <arg>, -c <arg>, -a (flag), -h (flag)
-    while ((opt = getopt(argc, argv, "vp:b:l:c:ah")) != -1) {
-        switch (opt) {
-        case 'v':
-            verbose = true;
-            break;
-        case 'p':
-            port_str = optarg;
-            break;
-        case 'b':
-            ip = optarg;
-            break;
-        case 'l':
-            local = optarg;
-            break;
-        case 'c':
-            counts_path = optarg;
-            break;
-        case 'a':
-            allow_all_clients = true;
-            break;
-        case 'h':
-            printf("usage: %s [-v] [-p port] [-b address] [-l local_records_file] [-c query_counts_file] [-a]\n", argv[0]);
-            return 0;
-        case '?': // unknown option or missing argument (getopt already printed an error)
-        default:
-            return 1;
+    // "va:p:b:l:c:d:f:h" -> -v and -h are flags, the rest take an argument
+    while ((opt = getopt(argc, argv, "va:p:b:l:c:d:f:h")) != -1) {
+        const char *key = flag_key(opt);
+        if (key) { // -v has no argument, so it switches its option on
+            options[option_count++] = (cli_option){.flag = (char)opt, .key = key, .value = opt == 'v' ? "yes" : optarg};
+        } else if (opt == 'f') {
+            config_path = optarg;
+        } else if (opt == 'h') {
+            printf(USAGE, argv[0]);
+            free(options);
+            exit(0);
+        } else { // Unknown option or missing argument (getopt already printed an error)
+            free(options);
+            return false;
         }
     }
 
-    const int port = port_str ? parse_port(port_str) : DEFAULT_PORT;
-    if (port < 0) {
-        fprintf(stderr, "Invalid port: Must be between 1-65535\n");
-        return 1;
+    bool ok = true;
+    if (config_path) {
+        const char *error = check_readable(config_path);
+        if (error) {
+            fprintf(stderr, "Invalid config file %s: %s\n", config_path, error);
+            ok = false;
+        } else if (config_load(cfg, config_path) != 0) {
+            ok = false;
+        }
+    }
+    config_end_layer(cfg);
+
+    for (size_t i = 0; i < option_count; i++) {
+        const char *error = config_set(cfg, options[i].key, options[i].value, NULL);
+        if (error) {
+            fprintf(stderr, "Invalid -%c %s: %s\n", options[i].flag, options[i].value, error);
+            ok = false;
+        }
     }
 
-    struct sockaddr_in tmp;
-    if (ip == NULL) { ip = DEFAULT_ADDRESS; }
-    if (inet_pton(AF_INET, ip, &tmp.sin_addr) != 1) {
-        fprintf(stderr, "Invalid address\n");
+    free(options);
+    return ok && config_check_files(cfg);
+}
+
+// Seeds rand(), builds the config, loads local records and blocklists, then runs the server. Returns its exit status
+int main(int argc, char *argv[]) {
+    srand(time(NULL)); // Randomise rand() calls
+
+    config cfg;
+    if (!config_init(&cfg)) {
+        fprintf(stderr, "Failed to allocate config\n");
+        config_free(&cfg);
         return 1;
     }
-
-    if (!counts_path_usable(counts_path)) return 1;
+    if (!build_config(&cfg, argc, argv)) {
+        config_free(&cfg);
+        return 1;
+    }
 
     // --- LOAD LOCAL RECORDS ---
     local_records *r = local_records_create(1);
@@ -125,8 +107,8 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    if (local) {
-        const int local_load_status = load_local_records(local, r);
+    if (cfg.local_records) {
+        const int local_load_status = load_local_records(cfg.local_records, r);
         if (local_load_status < 0) {
             printf("Failed to load local records\n");
             return 1;
@@ -140,14 +122,16 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    const int blocklist_load_status = load_blocklists(BLOCKLIST_DIR, l);
-    if (blocklist_load_status < 0) {
-        printf("Failed to load blocklist\n");
-        return 1;
+    for (size_t i = 0; i < cfg.blocklist_count; i++) {
+        if (load_blocklist(cfg.blocklists[i], l) < 0) {
+            printf("Failed to load blocklist %s\n", cfg.blocklists[i]);
+            return 1;
+        }
     }
 
     // --- BEGIN LISTENING ---
-    const int status = network_listen(port, ip, l, r, counts_path, verbose, allow_all_clients);
+    const int status = network_listen(&cfg, l, r);
 
+    config_free(&cfg);
     return status;
 }

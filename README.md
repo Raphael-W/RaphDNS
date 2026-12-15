@@ -49,9 +49,12 @@ dig @127.0.0.1 example.com
 | `-b [address]` | IPv4 address to bind to. Use `0.0.0.0` for all interfaces | `127.0.0.1` |
 | `-l [file]`    | Hosts-style file of local records (`address name...`)     | None        |
 | `-c [file]`    | File the popular query counts are saved to                | `popular_counts.txt` |
+| `-d [file]`    | Blocklist file, one domain per line. Repeat for several   | `blocklist.txt` |
+| `-a [subnet]`  | Subnet allowed to make queries, like `192.168.1.0/24`. Repeat for several | Private ranges and loopback |
+| `-f [file]`    | Config file                                               | None        |
 | `-h`           | Show usage and exit                                       |             |
 
-Any file placed in `blocklists/` is loaded at startup, with one domain per line and `#` for comments.
+Every option can also be set in a config file of `key: value` lines (see `raphdns.example.conf`), with flags taking precedence.
 
 ## Performance
 
@@ -72,7 +75,6 @@ These are best-case figures: nearly all queries are cache hits for 20 domains, w
 - [ ] Prime the root NS records into the cache at startup, so `dig +trace` works (RFC 8109)
 
 ### Security
-- [ ] Only answer local clients, so the server can't be used as an open resolver
 - [ ] Randomise the source port of each upstream query, adding up to 16 bits of entropy against Kaminsky-style cache poisoning
 - [ ] Perform 0x20 case randomisation on upstream queries
 - [ ] Implement DNSSEC validation

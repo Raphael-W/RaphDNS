@@ -3,14 +3,12 @@
 
 #include <assert.h>
 #include <ctype.h>
-#include <dirent.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 // Returns the slot index (by hashing the name), which is where probing for it starts
 static size_t index_key(const char *name, const list *l) {
@@ -182,40 +180,4 @@ int load_blocklist(const char *filename, list *l) {
     }
 
     return 0;
-}
-
-// Loads every regular, non-hidden file in dir_path into l. A file that fails to load
-// doesn't stop the others. Returns 0 on success, or -1 if anything failed to load
-int load_blocklists(const char *dir_path, list *l) {
-    DIR *dir = opendir(dir_path);
-    if (!dir) {
-        perror(dir_path);
-        return -1;
-    }
-
-    int status = 0;
-    const struct dirent *entry;
-    while ((entry = readdir(dir))) {
-        if (entry->d_name[0] == '.') continue;
-
-        char path[PATH_MAX];
-        const int len = snprintf(path, sizeof path, "%s/%s", dir_path, entry->d_name);
-        if (len < 0 || (size_t)len >= sizeof path) {
-            status = -1;
-            continue;
-        }
-
-        struct stat st;
-        if (stat(path, &st) != 0) {
-            perror(path);
-            status = -1;
-            continue;
-        }
-        if (!S_ISREG(st.st_mode)) continue;
-
-        if (load_blocklist(path, l) != 0) status = -1;
-    }
-
-    closedir(dir);
-    return status;
 }

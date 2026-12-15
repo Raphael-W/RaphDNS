@@ -16,7 +16,6 @@ typedef struct list {
 list *list_create(size_t size);
 void list_free(list *l);
 int load_blocklist(const char *filename, list *l);
-int load_blocklists(const char *dir_path, list *l);
 bool list_blocks(const char *name, const list *l);
 void list_resize(list *l, size_t new_size);
 
