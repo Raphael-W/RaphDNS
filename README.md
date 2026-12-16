@@ -9,6 +9,7 @@
 - Caches answers until their TTL expires
 - Prefetches popular domains before they expire, so they can be answered from the cache
 - Handles many lookups at once on a single thread
+- Uses only ~25MB of memory
 - Logs every query with `-v`, colour-coded by outcome
 
 ## How it works
