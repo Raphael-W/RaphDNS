@@ -4,6 +4,8 @@ project(dns C)
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+find_package(SQLite3 REQUIRED)
+
 add_library(dnscore STATIC
         src/helpers.c
         src/packet.c
@@ -14,15 +16,22 @@ add_library(dnscore STATIC
         src/blocklist.c
         src/local.c
         src/popular.c
-        src/config.c)
+        src/config.c
+        src/query_log.c)
 
 target_include_directories(dnscore PUBLIC include)
+# Newer CMake versions renamed SQLite::SQLite3 to SQLite3::SQLite3
+if(TARGET SQLite3::SQLite3)
+    target_link_libraries(dnscore PUBLIC SQLite3::SQLite3)
+else()
+    target_link_libraries(dnscore PUBLIC SQLite::SQLite3)
+endif()
 
 add_executable(dns src/main.c)
 target_link_libraries(dns PRIVATE dnscore)
 
 enable_testing()
-foreach(name packet cache helpers pending blocklist resolver network local popular config)
+foreach(name packet cache helpers pending blocklist resolver network local popular config query_log)
     add_executable(test_${name} tests/test_${name}.c)
     target_link_libraries(test_${name} PRIVATE dnscore)
     add_test(NAME ${name} COMMAND test_${name})

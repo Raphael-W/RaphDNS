@@ -5,6 +5,7 @@
 #include "local.h"
 #include "packet.h"
 #include "pending.h"
+#include "query_log.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -40,79 +41,6 @@ static void request_stop(int sig) {
 // Saves the popular query counts to path, logging if it fails
 static void save_query_counts(const query_counts *qc, const char *path) {
     if (!query_counts_save(qc, path)) log_message("WARNING: ", LOG_YELLOW, "Couldn't save query counts to %s", path);
-}
-
-// Returns the name of a DNS type, for logging
-static const char *dns_type_name(const uint16_t type) {
-    switch (type) {
-    case DNS_TYPE_A:
-        return "A";
-    case DNS_TYPE_NS:
-        return "NS";
-    case DNS_TYPE_CNAME:
-        return "CNAME";
-    case DNS_TYPE_SOA:
-        return "SOA";
-    case DNS_TYPE_PTR:
-        return "PTR";
-    case DNS_TYPE_MX:
-        return "MX";
-    case DNS_TYPE_TXT:
-        return "TXT";
-    case DNS_TYPE_AAAA:
-        return "AAAA";
-    case DNS_TYPE_SRV:
-        return "SRV";
-    case DNS_TYPE_OPT:
-        return "OPT";
-    case DNS_TYPE_SVCB:
-        return "SVCB";
-    case DNS_TYPE_HTTPS:
-        return "HTTPS";
-    case DNS_TYPE_ANY:
-        return "ANY";
-    default: {
-        static char buf[12];
-        snprintf(buf, sizeof buf, "TYPE%u", type);
-        return buf;
-    }
-    }
-}
-
-// Formats a duration in nanoseconds into out, e.g. "28 us" or "142 ms"
-// ASCII units only, as printf width counts bytes and a multi-byte char would misalign the column
-static void format_duration(const uint64_t ns, char *out, const size_t len) {
-    if (ns < 1000) snprintf(out, len, "%llu ns", (unsigned long long)ns);
-    else if (ns < 1000000) snprintf(out, len, "%llu us", (unsigned long long)(ns / 1000));
-    else if (ns < 1000000000) snprintf(out, len, "%llu ms", (unsigned long long)(ns / 1000000));
-    else snprintf(out, len, "%llu s", (unsigned long long)(ns / 1000000000));
-}
-
-// Logs the outcome of a query, if verbose, with how long it took in a fixed-width column after the timestamp
-// Nothing depends on the terminal width, so lines stay aligned when the window is resized or output is redirected
-// question can be NULL if there isn't a usable one, and detail can be NULL if there's nothing to add
-static void log_query(const char *colour, const char *status, const dns_question *question, const char *detail, const struct sockaddr_in *addr, const uint64_t elapsed) {
-    if (!verbose) return;
-    const char *type = question ? dns_type_name(question->type) : "-";
-    const char *name = question ? question->name : "";
-    // Details beside a question are bracketed, e.g. "example.com (from cache)"
-    const bool bracket = question && detail;
-
-    char timestamp[32];
-    log_timestamp(timestamp, sizeof timestamp);
-
-    // Right-aligned to the widest duration ("999 ms"), so the columns after it line up
-    char dur[16];
-    format_duration(elapsed, dur, sizeof dur);
-    char client_address[INET_ADDRSTRLEN];
-    const char* success = inet_ntop(AF_INET, &addr->sin_addr, client_address, INET_ADDRSTRLEN);
-    if (!success) strcpy(client_address, "");
-
-    char prefix[96];
-    snprintf(prefix, sizeof prefix, "%s%6s  %-15s  ", timestamp, dur, client_address);
-
-    log_message(prefix, colour, "%-9s %-7s %s%s%s%s", status, type, name,
-                bracket ? " (" : "", detail ? detail : "", bracket ? ")" : "");
 }
 
 // Writes an error response to the query into out, with the given rcode
@@ -201,7 +129,7 @@ static void fail_query(const int sock, query *q, const int rcode, const char *de
     }
 
     // Blocked CNAMEs also end up here, but they've already been logged
-    if (!q->background_refresh && rcode == DNS_RCODE_SERVFAIL) log_query(LOG_YELLOW, "Failed", &q->original, detail, &q->client, now_nanos() - q->start_time);
+    if (!q->background_refresh && rcode == DNS_RCODE_SERVFAIL) log_query(LOG_YELLOW, "Failed", &q->original, detail, &q->client, now_nanos() - q->start_time, verbose);
 
     uint8_t buf[BUF_SIZE];
     const dns_packet p = {.id = q->client_id, .rd = 1, .qd_count = 1, .question = q->original};
@@ -322,14 +250,14 @@ static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, lis
 
             char detail[32];
             snprintf(detail, sizeof detail, "unsupported opcode %d", (buf[2] >> 3) & 0x0F);
-            log_query(LOG_YELLOW, "Rejected", NULL, detail, &client, now_nanos() - start_time);
+            log_query(LOG_YELLOW, "Rejected", NULL, detail, &client, now_nanos() - start_time, verbose);
             continue;
         }
 
         // Parse DNS packet
         dns_packet packet = {0};
         if (parse_dns_packet(buf, n, &packet) < 0) {
-            log_query(LOG_YELLOW, "Malformed", NULL, "request packet", &client, now_nanos() - start_time);
+            log_query(LOG_YELLOW, "Malformed", NULL, "request packet", &client, now_nanos() - start_time, verbose);
             free_dns_packet(&packet);
             continue;
         }
@@ -349,12 +277,12 @@ static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, lis
 
             char detail[32];
             snprintf(detail, sizeof detail, "%u questions", packet.qd_count);
-            log_query(LOG_YELLOW, "Rejected", NULL, detail, &client, now_nanos() - start_time);
+            log_query(LOG_YELLOW, "Rejected", NULL, detail, &client, now_nanos() - start_time, verbose);
         }
 
         else if (list_blocks(packet.question.name, blocklist)) {
             response_length = make_error(&packet, DNS_RCODE_NXDOMAIN, response_buf, sizeof response_buf);
-            log_query(LOG_RED, "Blocked", &packet.question, NULL, &client, now_nanos() - start_time);
+            log_query(LOG_RED, "Blocked", &packet.question, NULL, &client, now_nanos() - start_time, verbose);
         }
 
         else { // Valid request
@@ -372,9 +300,9 @@ static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, lis
                 response_length = write_reply(response_buf, client_limit(&packet), local_reply);
                 free_dns_packet(&local_reply);
                 if (response_length > 0) {
-                    if (status == LOCAL_ANSWER) log_query(LOG_GREEN, "Local", &packet.question, NULL, &client, now_nanos() - start_time);
-                    if (status == LOCAL_NO_DATA) log_query(LOG_YELLOW, "Local", &packet.question, "no records of this type", &client, now_nanos() - start_time);
-                    if (status == LOCAL_NXDOMAIN) log_query(LOG_YELLOW, "Local", &packet.question, "no such local name", &client, now_nanos() - start_time);
+                    if (status == LOCAL_ANSWER) log_query(LOG_GREEN, "Local", &packet.question, NULL, &client, now_nanos() - start_time, verbose);
+                    if (status == LOCAL_NO_DATA) log_query(LOG_YELLOW, "Local", &packet.question, "no records of this type", &client, now_nanos() - start_time, verbose);
+                    if (status == LOCAL_NXDOMAIN) log_query(LOG_YELLOW, "Local", &packet.question, "no such local name", &client, now_nanos() - start_time, verbose);
                 }
             }
 
@@ -393,12 +321,12 @@ static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, lis
                 reply.aa = 0;
                 response_length = write_reply(response_buf, client_limit(&packet), reply);
                 free_dns_packet(&cached);
-                if (response_length > 0) log_query(LOG_GREEN, "Answered", &packet.question, prefetched ? "from prefetch" : "from cache", &client, now_nanos() - start_time);
+                if (response_length > 0) log_query(LOG_GREEN, "Answered", &packet.question, prefetched ? "from prefetch" : "from cache", &client, now_nanos() - start_time, verbose);
             } else if (packet.rd == 0) {
                 response_length = make_error(&packet, DNS_RCODE_REFUSED, response_buf, sizeof response_buf);
-                log_query(LOG_YELLOW, "Refused", &packet.question, "not cached, RD not set", &client, now_nanos() - start_time);
+                log_query(LOG_YELLOW, "Refused", &packet.question, "not cached, RD not set", &client, now_nanos() - start_time, verbose);
             } else if (pending_find_client(&client, packet.id)) {
-                log_query(LOG_YELLOW, "Duplicate", &packet.question, "already resolving", &client, now_nanos() - start_time);
+                log_query(LOG_YELLOW, "Duplicate", &packet.question, "already resolving", &client, now_nanos() - start_time, verbose);
             } else { // Not cached: start resolving
                 query new_query = {.client = client, .client_id = packet.id, .client_len = client_len, .client_limit = client_limit(&packet), .question = packet.question, .start_time = start_time};
                 int query_id = pending_add(&new_query);
@@ -421,7 +349,7 @@ static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, lis
         }
 
         if (response_length < 0) {
-            log_query(LOG_YELLOW, "Failed", &packet.question, "internal error", &client, now_nanos() - start_time);
+            log_query(LOG_YELLOW, "Failed", &packet.question, "internal error", &client, now_nanos() - start_time, verbose);
             response_length = make_error(&packet, DNS_RCODE_SERVFAIL, response_buf, sizeof response_buf);
         }
         if (response_length > 0) {
@@ -461,7 +389,7 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, list *b
         }
 
         if (!q->parent && reply_is_blocked(&reply, blocklist)) {
-            if (!q->background_refresh) log_query(LOG_RED, "Blocked", &q->original, "CNAME", &q->client, now_nanos() - q->start_time);
+            if (!q->background_refresh) log_query(LOG_RED, "Blocked", &q->original, "CNAME", &q->client, now_nanos() - q->start_time, verbose);
             free_dns_packet(&reply);
             fail_query(sock, q, DNS_RCODE_NXDOMAIN, NULL);
             continue;
@@ -500,13 +428,13 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, list *b
             // Log the outcome of the query
             if (!background_refresh) {
                 if (reply_len <= 0) {
-                    log_query(LOG_YELLOW, "Failed", &reply.question, "couldn't build reply", &client, elapsed);
+                    log_query(LOG_YELLOW, "Failed", &reply.question, "couldn't build reply", &client, elapsed, verbose);
                 } else if (cacheable) {
-                    log_query(LOG_GREEN, "Resolved", &reply.question, NULL, &client, elapsed);
+                    log_query(LOG_GREEN, "Resolved", &reply.question, NULL, &client, elapsed, verbose);
                 } else {
                     char detail[16];
                     snprintf(detail, sizeof detail, "rcode %d", reply.rcode);
-                    log_query(LOG_YELLOW, "Failed", &reply.question, detail, &client, elapsed);
+                    log_query(LOG_YELLOW, "Failed", &reply.question, detail, &client, elapsed, verbose);
                 }
             }
         }
