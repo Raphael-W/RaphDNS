@@ -66,6 +66,7 @@ int open_db(const char *filename) {
         close_db();
         return open_status;
     }
+    sqlite3_busy_timeout(db, 50); // wait up to 50 ms for another connection's lock
     int init_status = init_db();
     if (init_status != SQLITE_OK) return init_status;
 

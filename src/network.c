@@ -6,6 +6,8 @@
 #include "packet.h"
 #include "pending.h"
 #include "query_log.h"
+#include "chaos.h"
+#include "stats.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -271,6 +273,8 @@ static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, lis
             continue;
         }
 
+        inc_query_count();
+
         // There should only ever be one question (despite what the existence of qd_count may suggest)
         if (packet.qd_count != 1) {
             response_length = make_error(&packet, DNS_RCODE_FORMERR, response_buf, sizeof response_buf);
@@ -280,8 +284,23 @@ static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, lis
             log_query(LOG_YELLOW, "Rejected", NULL, detail, &client, now_nanos() - start_time, verbose);
         }
 
+        else if (packet.question.class == DNS_CLASS_CH) {
+            dns_packet chaos_reply = {0};
+            const chaos_status status = chaos_get_reply(&packet, &chaos_reply);
+            if (status == CHAOS_ERROR) response_length = -1;
+            else response_length = write_reply(response_buf, client_limit(&packet), chaos_reply);
+            free_dns_packet(&chaos_reply);
+
+            if (response_length > 0) {
+                if (status == CHAOS_ANSWER) log_query(LOG_GREEN, "Chaos", &packet.question, NULL, &client, now_nanos() - start_time, verbose);
+                if (status == CHAOS_NO_DATA) log_query(LOG_YELLOW, "Chaos", &packet.question, "only TXT supported", &client, now_nanos() - start_time, verbose);
+                if (status == CHAOS_REFUSED) log_query(LOG_YELLOW, "Chaos", &packet.question, "unknown chaos name", &client, now_nanos() - start_time, verbose);
+            }
+        }
+
         else if (list_blocks(packet.question.name, blocklist)) {
             response_length = make_error(&packet, DNS_RCODE_NXDOMAIN, response_buf, sizeof response_buf);
+            inc_block_count();
             log_query(LOG_RED, "Blocked", &packet.question, NULL, &client, now_nanos() - start_time, verbose);
         }
 
@@ -300,6 +319,7 @@ static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, lis
                 response_length = write_reply(response_buf, client_limit(&packet), local_reply);
                 free_dns_packet(&local_reply);
                 if (response_length > 0) {
+                    inc_local_count();
                     if (status == LOCAL_ANSWER) log_query(LOG_GREEN, "Local", &packet.question, NULL, &client, now_nanos() - start_time, verbose);
                     if (status == LOCAL_NO_DATA) log_query(LOG_YELLOW, "Local", &packet.question, "no records of this type", &client, now_nanos() - start_time, verbose);
                     if (status == LOCAL_NXDOMAIN) log_query(LOG_YELLOW, "Local", &packet.question, "no such local name", &client, now_nanos() - start_time, verbose);
@@ -321,7 +341,12 @@ static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, lis
                 reply.aa = 0;
                 response_length = write_reply(response_buf, client_limit(&packet), reply);
                 free_dns_packet(&cached);
-                if (response_length > 0) log_query(LOG_GREEN, "Answered", &packet.question, prefetched ? "from prefetch" : "from cache", &client, now_nanos() - start_time, verbose);
+                if (response_length > 0) {
+                    inc_cache_count();
+                    if (prefetched) inc_prefetch_count();
+                    add_cache_response_time(now_nanos() - start_time);
+                    log_query(LOG_GREEN, "Answered", &packet.question, prefetched ? "from prefetch" : "from cache", &client, now_nanos() - start_time, verbose);
+                }
             } else if (packet.rd == 0) {
                 response_length = make_error(&packet, DNS_RCODE_REFUSED, response_buf, sizeof response_buf);
                 log_query(LOG_YELLOW, "Refused", &packet.question, "not cached, RD not set", &client, now_nanos() - start_time, verbose);
@@ -389,7 +414,10 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, list *b
         }
 
         if (!q->parent && reply_is_blocked(&reply, blocklist)) {
-            if (!q->background_refresh) log_query(LOG_RED, "Blocked", &q->original, "CNAME", &q->client, now_nanos() - q->start_time, verbose);
+            if (!q->background_refresh) {
+                inc_block_count();
+                log_query(LOG_RED, "Blocked", &q->original, "CNAME", &q->client, now_nanos() - q->start_time, verbose);
+            }
             free_dns_packet(&reply);
             fail_query(sock, q, DNS_RCODE_NXDOMAIN, NULL);
             continue;
@@ -430,6 +458,8 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, list *b
                 if (reply_len <= 0) {
                     log_query(LOG_YELLOW, "Failed", &reply.question, "couldn't build reply", &client, elapsed, verbose);
                 } else if (cacheable) {
+                    inc_resolve_count();
+                    add_resolve_response_time(elapsed);
                     log_query(LOG_GREEN, "Resolved", &reply.question, NULL, &client, elapsed, verbose);
                 } else {
                     char detail[16];
@@ -482,6 +512,7 @@ static time_t popular_refetch_expiring(heap *h, cache *c, int up_sock) {
 // Returns 1 if a socket can't be opened
 int network_listen(const config *cfg, list *blocklist, local_records *l_records) {
     verbose = cfg->verbose;
+    set_start_time();
     const char *counts_path = cfg->counts_file;
 
     cache c = cache_create(8);

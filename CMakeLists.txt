@@ -17,7 +17,9 @@ add_library(dnscore STATIC
         src/local.c
         src/popular.c
         src/config.c
-        src/query_log.c)
+        src/query_log.c
+        src/chaos.c
+        src/stats.c)
 
 target_include_directories(dnscore PUBLIC include)
 # Newer CMake versions renamed SQLite::SQLite3 to SQLite3::SQLite3
@@ -49,7 +51,18 @@ endforeach()
 add_test(NAME dig COMMAND sh ${PROJECT_SOURCE_DIR}/tests/test_dig.sh $<TARGET_FILE:dns>)
 set_tests_properties(dig PROPERTIES SKIP_RETURN_CODE 77)
 
+execute_process(
+        COMMAND git describe --tags --always --dirty
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        OUTPUT_VARIABLE GIT_VERSION
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+if(NOT GIT_VERSION)
+    set(GIT_VERSION "unknown")
+endif()
+
 target_compile_options(dnscore PUBLIC -Wall -Wextra -g -O2)
 target_compile_definitions(dnscore PUBLIC
         DEFAULT_BLOCKLIST="${PROJECT_SOURCE_DIR}/blocklist.txt"
-        DEFAULT_COUNTS_FILE="${PROJECT_SOURCE_DIR}/popular_counts.txt")
+        DEFAULT_COUNTS_FILE="${PROJECT_SOURCE_DIR}/popular_counts.txt"
+        VERSION="${GIT_VERSION}")

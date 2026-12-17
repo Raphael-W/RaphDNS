@@ -60,6 +60,20 @@ dig @127.0.0.1 example.com
 
 Every option can also be set in a config file of `key: value` lines (see `raphdns.example.conf`), with flags taking precedence.
 
+### Server info
+
+The server answers `TXT` queries in the `CH` (CHAOS) class with information about itself:
+
+```sh
+dig @127.0.0.1 CH TXT stats.server
+```
+
+| Name             | Returns                                                                        |
+|------------------|--------------------------------------------------------------------------------|
+| `version.server` | The server version                                              |
+| `id.server`      | The machine's hostname                                                         |
+| `stats.server`   | Uptime, query counts and percentages for each outcome, and average response times since the server started |
+
 ## Performance
 
 Measured on an Apple M4 Pro with the client and server on the same machine, over loopback, with query logging off:

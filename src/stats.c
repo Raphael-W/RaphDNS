@@ -1,0 +1,72 @@
+#include "stats.h"
+#include "helpers.h"
+#include <stdio.h>
+#include <time.h>
+
+static time_t start_time = 0;
+static size_t query_count = 0;
+static size_t resolve_count = 0;
+static size_t cache_count = 0;
+static size_t prefetch_count = 0;
+static size_t block_count = 0;
+static size_t local_count = 0;
+static time_t total_cache_response_time = 0;
+static time_t total_resolve_response_time = 0;
+
+// === SETTERS ===
+void set_start_time(void) { start_time = now_seconds(); }
+void inc_query_count(void) { query_count++; }
+void inc_resolve_count(void) { resolve_count++; }
+void inc_cache_count(void) { cache_count++; }
+void inc_prefetch_count(void) { prefetch_count++; }
+void inc_block_count(void) { block_count++; }
+void inc_local_count(void) { local_count++; }
+void add_cache_response_time(time_t time) { total_cache_response_time += time; }
+void add_resolve_response_time(time_t time) { total_resolve_response_time += time; }
+
+// === GETTERS ===
+time_t get_uptime() { return now_seconds() - start_time; }
+size_t get_query_count() { return query_count; }
+size_t get_resolve_count() { return resolve_count; }
+size_t get_cache_count() { return cache_count; }
+size_t get_prefetch_count() { return prefetch_count; }
+size_t get_block_count() { return block_count; }
+size_t get_local_count() { return local_count; }
+time_t get_avg_cache_response_time() {
+    if (cache_count == 0) return 0;
+    return total_cache_response_time / cache_count;
+}
+time_t get_avg_resolve_response_time() {
+    if (resolve_count == 0) return 0;
+    return total_resolve_response_time / resolve_count;
+}
+
+// === PERCENTAGES ===
+static double percent(const size_t part, const size_t whole) {
+    if (whole == 0) return 0;
+    return 100.0 * (double)part / (double)whole;
+}
+
+// Percentages of all queries
+double get_resolve_percent(void) { return percent(resolve_count, query_count); }
+double get_cache_percent(void) { return percent(cache_count, query_count); }
+double get_block_percent(void) { return percent(block_count, query_count); }
+double get_local_percent(void) { return percent(local_count, query_count); }
+// Percentage of cache hits that were prefetched
+double get_prefetch_percent(void) { return percent(prefetch_count, cache_count); }
+
+// === FORMATTING ===
+// Writes the uptime as e.g. "3d 4h 12m 5s", leaving out leading units that are 0
+// Returns the number of characters written, as snprintf does
+int format_uptime(char *out, const size_t out_size) {
+    const long long total = (long long)get_uptime();
+    const long long days = total / 86400;
+    const long long hours = total % 86400 / 3600;
+    const long long minutes = total % 3600 / 60;
+    const long long seconds = total % 60;
+
+    if (days > 0) return snprintf(out, out_size, "%lldd %lldh %lldm %llds", days, hours, minutes, seconds);
+    if (hours > 0) return snprintf(out, out_size, "%lldh %lldm %llds", hours, minutes, seconds);
+    if (minutes > 0) return snprintf(out, out_size, "%lldm %llds", minutes, seconds);
+    return snprintf(out, out_size, "%llds", seconds);
+}
