@@ -44,6 +44,7 @@ static void test_defaults(void) {
     CHECK(c.port == 53);
     CHECK(strcmp(c.interface, "127.0.0.1") == 0);
     CHECK(c.local_records == NULL);
+    CHECK(c.query_log == NULL);
     CHECK(strcmp(c.counts_file, DEFAULT_COUNTS_FILE) == 0);
     REQUIRE(c.blocklist_count == 1);
     CHECK(strcmp(c.blocklists[0], DEFAULT_BLOCKLIST) == 0);
@@ -96,6 +97,7 @@ static void test_set_invalid_values(void) {
     CHECK(strcmp(c.interface, "127.0.0.1") == 0);
     CHECK(config_set(&c, "verbose", "maybe", NULL) != NULL);
     CHECK(config_set(&c, "counts-file", "", NULL) != NULL);
+    CHECK(config_set(&c, "query-log", "", NULL) != NULL);
     CHECK(config_set(&c, "blocklist", "", NULL) != NULL);
     CHECK(config_set(&c, "no-such-option", "yes", NULL) != NULL);
     CHECK(config_set(&c, "allow-all-clients", "yes", NULL) != NULL); // Replaced by allow
@@ -126,7 +128,8 @@ static void test_load_file(void) {
                                   "  port:5353   # trailing comment\n"
                                   "interface: 0.0.0.0\r\n"
                                   "local-records: \"hosts.txt\"\n"
-                                  "counts-file: /var/lib/counts.txt\n");
+                                  "counts-file: /var/lib/counts.txt\n"
+                                  "query-log: queries.db\n");
     config c;
     REQUIRE(config_init(&c));
     CHECK(config_load(&c, path) == 0);
@@ -135,6 +138,7 @@ static void test_load_file(void) {
     CHECK(strcmp(c.interface, "0.0.0.0") == 0);
     CHECK(in_tmp_dir(c.local_records, "hosts.txt")); // Relative paths are relative to the config file
     CHECK(strcmp(c.counts_file, "/var/lib/counts.txt") == 0);
+    CHECK(in_tmp_dir(c.query_log, "queries.db"));
     config_free(&c);
 }
 

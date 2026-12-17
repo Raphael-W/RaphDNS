@@ -531,7 +531,8 @@ int network_listen(const config *cfg, list *blocklist, local_records *l_records)
 
     while (!stop_requested) {
         const time_t next_refresh = last_popular_refresh + POPULAR_REFRESH_INTERVAL;
-        time_t next = earliest(pending_earliest(), earliest(next_refresh, popular_earliest_expiry));
+        time_t commit_due = query_log_commit_due();
+        time_t next = earliest(pending_earliest(), earliest(next_refresh, earliest(popular_earliest_expiry, commit_due)));
 
         const time_t wait = next - now_seconds();
         const int timeout_ms = wait > 0 ? (int)(wait * 1000) : 0;
@@ -553,6 +554,10 @@ int network_listen(const config *cfg, list *blocklist, local_records *l_records)
         if (popular_rescan || (popular_earliest_expiry && now_seconds() >= popular_earliest_expiry)) {
             popular_rescan = false;
             popular_earliest_expiry = popular_refetch_expiring(&h, &c, up_sock);
+        }
+
+        if (commit_due != 0 && now_seconds() >= commit_due) {
+            commit_queries();
         }
 
         expire_pending(&c, sock, up_sock, now_seconds());

@@ -39,7 +39,7 @@ endforeach()
 
 # main.c only parses arguments before starting the server, so check that by running it
 add_test(NAME cli_help COMMAND dns -h)
-foreach(args "-p;0" "-p;65536" "-p;12abc" "-p;" "-b;256.0.0.1" "-c;" "-c;/nonexistent_dir/counts.txt" "-d;/nonexistent_dir/block.txt" "-f;/nonexistent_dir/raphdns.conf" "-a;10.0.0.0/33" "-a" "-x")
+foreach(args "-p;0" "-p;65536" "-p;12abc" "-p;" "-b;256.0.0.1" "-c;" "-c;/nonexistent_dir/counts.txt" "-q;" "-q;/nonexistent_dir/queries.db" "-d;/nonexistent_dir/block.txt" "-f;/nonexistent_dir/raphdns.conf" "-a;10.0.0.0/33" "-a" "-x")
     string(REPLACE ";" "_" test_name "cli_rejects${args}")
     add_test(NAME ${test_name} COMMAND dns ${args})
     set_tests_properties(${test_name} PROPERTIES WILL_FAIL TRUE)

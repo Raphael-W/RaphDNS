@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <sqlite3.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,8 +11,9 @@
 #include "config.h"
 #include "local.h"
 #include "network.h"
+#include "query_log.h"
 
-#define USAGE "usage: %s [-v] [-a subnet]... [-p port] [-b address] [-l local_records_file] [-c query_counts_file] [-d blocklist_file]... [-f config_file]\n"
+#define USAGE "usage: %s [-v] [-a subnet]... [-p port] [-b address] [-l local_records_file] [-c query_counts_file] [-q query_log_db] [-d blocklist_file]... [-f config_file]\n"
 
 // A config option given on the command line, kept until the config file has been read so it can override it
 typedef struct {
@@ -29,6 +31,7 @@ static const char *flag_key(const int flag) {
     case 'b': return "interface";
     case 'l': return "local-records";
     case 'c': return "counts-file";
+    case 'q': return "query-log";
     case 'd': return "blocklist";
     default: return NULL;
     }
@@ -44,8 +47,8 @@ static bool build_config(config *cfg, const int argc, char *argv[]) {
     const char *config_path = NULL;
 
     int opt;
-    // "va:p:b:l:c:d:f:h" -> -v and -h are flags, the rest take an argument
-    while ((opt = getopt(argc, argv, "va:p:b:l:c:d:f:h")) != -1) {
+    // "va:p:b:l:c:q:d:f:h" -> -v and -h are flags, the rest take an argument
+    while ((opt = getopt(argc, argv, "va:p:b:l:c:q:d:f:h")) != -1) {
         const char *key = flag_key(opt);
         if (key) { // -v has no argument, so it switches its option on
             options[option_count++] = (cli_option){.flag = (char)opt, .key = key, .value = opt == 'v' ? "yes" : optarg};
@@ -129,9 +132,16 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    // --- OPEN QUERY LOG ---
+    if (cfg.query_log && open_db(cfg.query_log) != SQLITE_OK) {
+        printf("Failed to open query log %s\n", cfg.query_log);
+        return 1;
+    }
+
     // --- BEGIN LISTENING ---
     const int status = network_listen(&cfg, l, r);
 
+    close_db(); // Does nothing if it was never opened
     config_free(&cfg);
     return status;
 }

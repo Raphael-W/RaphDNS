@@ -12,6 +12,7 @@
 
 time_t now_seconds(void);
 uint64_t now_nanos(void);
+int64_t wall_clock_ms(void);
 uint64_t fnv1a(uint64_t h, const uint8_t *data, size_t len);
 int log_timestamp(char *out, size_t len);
 void log_message(const char *prefix, const char *colour, const char *format, ...) __attribute__((format(printf, 3, 4)));

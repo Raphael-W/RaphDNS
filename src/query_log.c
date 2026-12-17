@@ -6,6 +6,126 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <string.h>
+#include <sqlite3.h>
+#include <time.h>
+
+#define COMMIT_INTERVAL 5
+
+static sqlite3 *db;
+static sqlite3_stmt *insert_stmt;
+static time_t commit_due_time = 0;
+
+static void log_db_error(void) {
+    if (!db) return;
+    log_message("SQLITE ERROR: ", LOG_RED, "%s", sqlite3_errmsg(db));
+}
+
+void close_db(void) {
+    commit_queries();
+
+    sqlite3_finalize(insert_stmt);
+    insert_stmt = NULL;
+
+    sqlite3_close(db);
+    db = NULL;
+}
+
+static int init_db(void) {
+    const char* sql =
+        "PRAGMA journal_mode=WAL;"
+        "PRAGMA synchronous=NORMAL;"
+
+        "BEGIN;"
+
+        "CREATE TABLE IF NOT EXISTS queries ("
+            "id          INTEGER PRIMARY KEY,"
+            "timestamp   INTEGER NOT NULL,"   // Unix time in ms
+            "client      TEXT    NOT NULL,"
+            "domain      TEXT,"               // NULL if there was no usable question
+            "type        INTEGER,"            // NULL if there was no usable question
+            "outcome     TEXT    NOT NULL,"   // "Resolved", "Blocked" etc.
+            "detail      TEXT,"               // NULL if there's nothing to add
+            "duration_ns INTEGER NOT NULL );"
+        "CREATE INDEX IF NOT EXISTS queries_timestamp ON queries (timestamp);"
+
+        "COMMIT;";
+
+    int exec_status = sqlite3_exec(db, sql, NULL, NULL, NULL);
+    if (exec_status != SQLITE_OK) {
+        log_db_error();
+        sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+        close_db();
+    }
+    return exec_status;
+}
+
+int open_db(const char *filename) {
+    int open_status = sqlite3_open(filename, &db);
+    if (open_status != SQLITE_OK) {
+        log_db_error();
+        close_db();
+        return open_status;
+    }
+    int init_status = init_db();
+    if (init_status != SQLITE_OK) return init_status;
+
+    const char* insert_statement_sql =
+        "INSERT INTO queries (timestamp, client, domain, type, outcome, detail, duration_ns)"
+        "VALUES (?, ?, ?, ?, ?, ?, ?);";
+    int prep_status = sqlite3_prepare_v2(db, insert_statement_sql, -1, &insert_stmt, NULL);
+    if (prep_status != SQLITE_OK) {
+        log_db_error();
+        close_db();
+    }
+    return prep_status;
+}
+
+static void save_query(const char *status, const dns_question *question, const char *detail, const struct sockaddr_in *addr, const uint64_t elapsed) {
+    if (!db) return;
+
+    if (sqlite3_get_autocommit(db) != 0) {
+        int begin_status = sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
+        if (begin_status != SQLITE_OK) log_db_error();
+        else commit_due_time = now_seconds() + COMMIT_INTERVAL;
+    }
+
+    char client_address[INET_ADDRSTRLEN];
+    const char* success = inet_ntop(AF_INET, &addr->sin_addr, client_address, INET_ADDRSTRLEN);
+    if (!success) strcpy(client_address, "");
+
+    sqlite3_bind_int64(insert_stmt, 1, wall_clock_ms());                        //timestamp
+    sqlite3_bind_text(insert_stmt, 2, client_address, -1, SQLITE_STATIC);       //client
+    if (question) {
+        sqlite3_bind_text(insert_stmt, 3, question->name, -1, SQLITE_STATIC);   //domain
+        sqlite3_bind_int(insert_stmt, 4, question->type);                       //type
+    }
+    else {
+        sqlite3_bind_null(insert_stmt, 3);                                      //domain (null)
+        sqlite3_bind_null(insert_stmt, 4);                                      //type (null)
+    }
+    sqlite3_bind_text(insert_stmt, 5, status, -1, SQLITE_STATIC);               //outcome
+    sqlite3_bind_text(insert_stmt, 6, detail, -1, SQLITE_STATIC);               //detail
+    sqlite3_bind_int64(insert_stmt, 7, elapsed);                                //duration_ns
+
+    int insert_status = sqlite3_step(insert_stmt);
+    if (insert_status != SQLITE_DONE) {
+        log_db_error();
+    }
+    sqlite3_reset(insert_stmt);
+}
+
+void commit_queries(void) {
+    if (!db) return;
+    if (sqlite3_get_autocommit(db) == 0) {
+        if (sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) log_db_error();
+    }
+    if (sqlite3_get_autocommit(db) != 0) commit_due_time = 0;
+    else commit_due_time = now_seconds() + COMMIT_INTERVAL;
+}
+
+time_t query_log_commit_due(void) {
+    return commit_due_time;
+}
 
 // Returns the name of a DNS type, for logging
 static const char *dns_type_name(const uint16_t type) {
@@ -56,8 +176,7 @@ static void format_duration(const uint64_t ns, char *out, const size_t len) {
 // Logs the outcome of a query, if verbose, with how long it took in a fixed-width column after the timestamp
 // Nothing depends on the terminal width, so lines stay aligned when the window is resized or output is redirected
 // question can be NULL if there isn't a usable one, and detail can be NULL if there's nothing to add
-void log_query(const char *colour, const char *status, const dns_question *question, const char *detail, const struct sockaddr_in *addr, const uint64_t elapsed, const bool verbose) {
-    if (!verbose) return;
+static void print_query(const char *colour, const char *status, const dns_question *question, const char *detail, const struct sockaddr_in *addr, const uint64_t elapsed) {
     const char *type = question ? dns_type_name(question->type) : "-";
     const char *name = question ? question->name : "";
     // Details beside a question are bracketed, e.g. "example.com (from cache)"
@@ -78,4 +197,10 @@ void log_query(const char *colour, const char *status, const dns_question *quest
 
     log_message(prefix, colour, "%-9s %-7s %s%s%s%s", status, type, name,
                 bracket ? " (" : "", detail ? detail : "", bracket ? ")" : "");
+}
+
+void log_query(const char *colour, const char *status, const dns_question *question, const char *detail, const struct sockaddr_in *addr, const uint64_t elapsed, const bool verbose) {
+    if (verbose) print_query(colour, status, question, detail, addr, elapsed);
+
+    save_query(status, question, detail, addr, elapsed);
 }

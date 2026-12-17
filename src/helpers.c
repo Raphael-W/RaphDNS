@@ -21,6 +21,14 @@ uint64_t now_nanos(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
 }
 
+// Returns the time of day as milliseconds since the Unix epoch, for timestamps that are saved
+// It can jump if the system clock is changed, so use the monotonic clocks above for measuring elapsed time
+int64_t wall_clock_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 // Continues the FNV-1a hash h over len bytes of data, returning the new hash
 uint64_t fnv1a(uint64_t h, const uint8_t *data, const size_t len) {
     for (size_t i = 0; i < len; i++) {

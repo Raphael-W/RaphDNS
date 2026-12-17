@@ -19,6 +19,7 @@ typedef struct {
     char *interface;        // IPv4 address to bind to
     char *local_records;    // Hosts-style file of local records, or NULL for none
     char *counts_file;      // File the popular query counts are saved to
+    char *query_log;        // SQLite database every query is saved to, or NULL for none
     char **blocklists;      // Blocklist files, one domain per line
     size_t blocklist_count;
     bool blocklists_inherited; // Set while the blocklists came from an earlier layer, so the next layer replaces them

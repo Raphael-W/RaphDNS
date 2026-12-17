@@ -36,6 +36,11 @@ static void test_clocks_agree(void) {
     CHECK((time_t)(n / 1000000000ULL) - s <= 1);
 }
 
+static void test_wall_clock_is_unix_time(void) {
+    const int64_t diff = wall_clock_ms() - (int64_t)time(NULL) * 1000;
+    CHECK(diff > -1000 && diff < 2000); // time() only has whole seconds
+}
+
 // LOGGING
 static void test_log_timestamp_format(void) {
     char buf[64];
@@ -59,6 +64,7 @@ int main(void) {
     RUN(test_fnv1a_chains);
     RUN(test_clocks_never_go_backwards);
     RUN(test_clocks_agree);
+    RUN(test_wall_clock_is_unix_time);
     RUN(test_log_timestamp_format);
     RUN(test_log_timestamp_truncates);
 

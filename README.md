@@ -51,6 +51,7 @@ dig @127.0.0.1 example.com
 | `-b [address]` | IPv4 address to bind to. Use `0.0.0.0` for all interfaces | `127.0.0.1` |
 | `-l [file]`    | Hosts-style file of local records (`address name...`)     | None        |
 | `-c [file]`    | File the popular query counts are saved to                | `popular_counts.txt` |
+| `-q [file]`    | SQLite database every query is saved to                   | None        |
 | `-d [file]`    | Blocklist file, one domain per line. Repeat for several   | `blocklist.txt` |
 | `-a [subnet]`  | Subnet allowed to make queries, like `192.168.1.0/24`. Repeat for several | Private ranges and loopback |
 | `-f [file]`    | Config file                                               | None        |
@@ -96,7 +97,7 @@ In real use on a Raspberry Pi ( >30 hours and >60,000 queries):
 - [ ] PTR records for private IPs shouldn't go upstream and answer with NXDOMAIN if no such name exists (RFC 6303)
 
 ### Logging
-- [ ] Write all queries to an SQLite database (in batches)
+- [x] Write all queries to an SQLite database (in batches)
 
 ### CLI
 - [ ] Add a command to the CLI to analyse the saved queries (filter, dump to CSV etc.)

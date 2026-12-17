@@ -53,6 +53,7 @@ void config_free(config *c) {
     free(c->interface);
     free(c->local_records);
     free(c->counts_file);
+    free(c->query_log);
     free_blocklists(c);
     free(c->allowed);
     *c = (config){0};
@@ -195,6 +196,7 @@ const char *config_set(config *c, const char *key, const char *value, const char
 
     if (strcmp(key, "local-records") == 0) return set_path(&c->local_records, value, base_dir);
     if (strcmp(key, "counts-file") == 0) return set_path(&c->counts_file, value, base_dir);
+    if (strcmp(key, "query-log") == 0) return set_path(&c->query_log, value, base_dir);
     if (strcmp(key, "blocklist") == 0) return add_blocklist(c, value, base_dir);
     if (strcmp(key, "allow") == 0) return add_allowed(c, value);
 
@@ -300,6 +302,15 @@ bool config_check_files(const config *c) {
     if ((error = check_writable(c->counts_file))) {
         fprintf(stderr, "Invalid query counts file %s: %s\n", c->counts_file, error);
         ok = false;
+    }
+    if (c->query_log) {
+        error = check_writable(c->query_log);
+        // SQLite also writes to the file itself, and opens it read-only without an error if it can't
+        if (!error && access(c->query_log, F_OK) == 0 && access(c->query_log, W_OK) != 0) error = strerror(errno);
+        if (error) {
+            fprintf(stderr, "Invalid query log database %s: %s\n", c->query_log, error);
+            ok = false;
+        }
     }
     for (size_t i = 0; i < c->blocklist_count; i++) {
         if ((error = check_readable(c->blocklists[i]))) {
