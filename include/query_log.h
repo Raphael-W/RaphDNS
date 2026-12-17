@@ -10,4 +10,19 @@ void log_query(const char *colour, const char *status, const dns_question *quest
 void commit_queries(void);
 time_t query_log_commit_due(void);
 
+// Totals over every query in the log, split the same way as sql/stats.sql
+typedef struct {
+    int64_t total;
+    int64_t prefetched; // A subset of cached
+    int64_t cached;
+    int64_t resolved;
+    int64_t blocked;
+    int64_t local;
+    double avg_cache_ns;
+    double avg_resolve_ns;
+    int64_t first_timestamp_ms; // When the log starts, 0 if it's empty
+} query_log_totals;
+
+int query_log_stats(query_log_totals *out);
+
 #endif // DNS_QUERY_LOG_H

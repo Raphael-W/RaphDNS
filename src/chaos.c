@@ -1,12 +1,14 @@
 #include "chaos.h"
 #include "packet.h"
 #include "stats.h"
+#include "query_log.h"
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/param.h>
 
@@ -96,6 +98,38 @@ chaos_status chaos_get_reply(dns_packet *packet, dns_packet *reply) {
         if (add_txt_answer_record(q, reply, "Local: %zu (%.1f%%)", get_local_count(), get_local_percent()) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Avg cached response: %.2fms", (double)get_avg_cache_response_time() / 1e6) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Avg resolved response: %.2fms", (double)get_avg_resolve_response_time() / 1e6) == -1) return CHAOS_ERROR;
+        return CHAOS_ANSWER;
+    }
+    else if (comp == DIFFERENT_TYPE) return CHAOS_NO_DATA;
+
+    comp = compare_questions(&packet->question, &(dns_question){.name = "alltime.stats.server", .type = DNS_TYPE_TXT});
+    if (comp == EQUAL) {
+        dns_question *q = &packet->question;
+        query_log_totals t;
+        if (query_log_stats(&t) < 0) {
+            if (add_txt_answer_record(q, reply, "Query log disabled (start with -q)") == -1) return CHAOS_ERROR;
+            return CHAOS_ANSWER;
+        }
+
+        char since[32] = "never";
+        if (t.first_timestamp_ms > 0) {
+            const time_t first = (time_t)(t.first_timestamp_ms / 1000);
+            struct tm local;
+            localtime_r(&first, &local);
+            strftime(since, sizeof since, "%Y-%m-%d %H:%M", &local);
+        }
+        const double total = t.total > 0 ? (double)t.total : 1; // Avoids dividing by 0
+        const double cached = t.cached > 0 ? (double)t.cached : 1;
+
+        if (add_txt_answer_record(q, reply, "Since: %s", since) == -1) return CHAOS_ERROR;
+        if (add_txt_answer_record(q, reply, "Queries: %lld", (long long)t.total) == -1) return CHAOS_ERROR;
+        if (add_txt_answer_record(q, reply, "Resolved: %lld (%.1f%%)", (long long)t.resolved, 100.0 * t.resolved / total) == -1) return CHAOS_ERROR;
+        if (add_txt_answer_record(q, reply, "Cached: %lld (%.1f%%)", (long long)t.cached, 100.0 * t.cached / total) == -1) return CHAOS_ERROR;
+        if (add_txt_answer_record(q, reply, "Prefetched: %lld (%.1f%% of cached)", (long long)t.prefetched, 100.0 * t.prefetched / cached) == -1) return CHAOS_ERROR;
+        if (add_txt_answer_record(q, reply, "Blocked: %lld (%.1f%%)", (long long)t.blocked, 100.0 * t.blocked / total) == -1) return CHAOS_ERROR;
+        if (add_txt_answer_record(q, reply, "Local: %lld (%.1f%%)", (long long)t.local, 100.0 * t.local / total) == -1) return CHAOS_ERROR;
+        if (add_txt_answer_record(q, reply, "Avg cached response: %.2fms", t.avg_cache_ns / 1e6) == -1) return CHAOS_ERROR;
+        if (add_txt_answer_record(q, reply, "Avg resolved response: %.2fms", t.avg_resolve_ns / 1e6) == -1) return CHAOS_ERROR;
         return CHAOS_ANSWER;
     }
     else if (comp == DIFFERENT_TYPE) return CHAOS_NO_DATA;

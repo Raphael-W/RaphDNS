@@ -205,3 +205,45 @@ void log_query(const char *colour, const char *status, const dns_question *quest
 
     save_query(status, question, detail, addr, elapsed);
 }
+
+// Fills *out with totals over the whole log, including queries not yet committed
+// Returns 0 on success, or -1 if the log isn't open or the query fails
+int query_log_stats(query_log_totals *out) {
+    if (!db) return -1;
+
+    const char *sql =
+        "SELECT COUNT(*),"
+        "       COALESCE(SUM(outcome = 'Answered' AND detail = 'from prefetch'), 0),"
+        "       COALESCE(SUM(outcome = 'Answered'), 0),"
+        "       COALESCE(SUM(outcome = 'Resolved'), 0),"
+        "       COALESCE(SUM(outcome = 'Blocked'), 0),"
+        "       COALESCE(SUM(outcome = 'Local'), 0),"
+        "       COALESCE(AVG(CASE WHEN outcome = 'Answered' THEN duration_ns END), 0),"
+        "       COALESCE(AVG(CASE WHEN outcome = 'Resolved' THEN duration_ns END), 0),"
+        "       COALESCE(MIN(timestamp), 0) "
+        "FROM queries;";
+
+    sqlite3_stmt *stmt;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK) {
+        log_db_error();
+        return -1;
+    }
+    if (sqlite3_step(stmt) != SQLITE_ROW) {
+        log_db_error();
+        sqlite3_finalize(stmt);
+        return -1;
+    }
+
+    out->total = sqlite3_column_int64(stmt, 0);
+    out->prefetched = sqlite3_column_int64(stmt, 1);
+    out->cached = sqlite3_column_int64(stmt, 2);
+    out->resolved = sqlite3_column_int64(stmt, 3);
+    out->blocked = sqlite3_column_int64(stmt, 4);
+    out->local = sqlite3_column_int64(stmt, 5);
+    out->avg_cache_ns = sqlite3_column_double(stmt, 6);
+    out->avg_resolve_ns = sqlite3_column_double(stmt, 7);
+    out->first_timestamp_ms = sqlite3_column_int64(stmt, 8);
+
+    sqlite3_finalize(stmt);
+    return 0;
+}
