@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(dns C)
+project(raphdns C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -29,8 +29,8 @@ else()
     target_link_libraries(dnscore PUBLIC SQLite::SQLite3)
 endif()
 
-add_executable(dns src/main.c)
-target_link_libraries(dns PRIVATE dnscore)
+add_executable(raphdns src/main.c)
+target_link_libraries(raphdns PRIVATE dnscore)
 
 enable_testing()
 foreach(name packet cache helpers pending blocklist resolver network local popular config query_log)
@@ -40,15 +40,15 @@ foreach(name packet cache helpers pending blocklist resolver network local popul
 endforeach()
 
 # main.c only parses arguments before starting the server, so check that by running it
-add_test(NAME cli_help COMMAND dns -h)
+add_test(NAME cli_help COMMAND raphdns -h)
 foreach(args "-p;0" "-p;65536" "-p;12abc" "-p;" "-b;256.0.0.1" "-c;" "-c;/nonexistent_dir/counts.txt" "-q;" "-q;/nonexistent_dir/queries.db" "-d;/nonexistent_dir/block.txt" "-f;/nonexistent_dir/raphdns.conf" "-a;10.0.0.0/33" "-a" "-x")
     string(REPLACE ";" "_" test_name "cli_rejects${args}")
-    add_test(NAME ${test_name} COMMAND dns ${args})
+    add_test(NAME ${test_name} COMMAND raphdns ${args})
     set_tests_properties(${test_name} PROPERTIES WILL_FAIL TRUE)
 endforeach()
 
 # Runs the server and queries it with dig. Exits 77 (skipped) if dig isn't installed
-add_test(NAME dig COMMAND sh ${PROJECT_SOURCE_DIR}/tests/test_dig.sh $<TARGET_FILE:dns>)
+add_test(NAME dig COMMAND sh ${PROJECT_SOURCE_DIR}/tests/test_dig.sh $<TARGET_FILE:raphdns>)
 set_tests_properties(dig PROPERTIES SKIP_RETURN_CODE 77)
 
 execute_process(
