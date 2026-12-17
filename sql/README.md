@@ -18,6 +18,9 @@ The database uses WAL mode, so a read-only query won't block the running server.
 |---------------|--------------------------------------------------------------------------------|
 | `stats.sql`   | How queries were answered (prefetch, cache, resolved, blocked, local, other), as counts and percentages |
 | `domains.sql` | Every requested domain with how many times it was asked for, most requested first |
+| `clients.sql` | Queries per client, with their share of traffic, blocked count and % and number of distinct domains |
+| `blocked.sql` | The most blocked domains, with how many clients asked for each and whether it was blocked through a CNAME |
+| `hourly.sql`  | Queries for each hour of the day in local time, the average per day, and the blocked %       |
 
 ## The `queries` table
 
