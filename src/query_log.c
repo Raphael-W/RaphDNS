@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sqlite3.h>
 #include <time.h>
+#include <unistd.h>
 
 #define COMMIT_INTERVAL 5
 
@@ -193,8 +194,14 @@ static void print_query(const char *colour, const char *status, const dns_questi
     const char* success = inet_ntop(AF_INET, &addr->sin_addr, client_address, INET_ADDRSTRLEN);
     if (!success) strcpy(client_address, "");
 
-    char prefix[96];
-    snprintf(prefix, sizeof prefix, "%s%6s  %-15s  ", timestamp, dur, client_address);
+    // The duration is bold white so it stands out
+    // The client is dimmed so it doesn't compete with the coloured status and name
+    const bool use_colour = isatty(STDOUT_FILENO);
+    const char *dur_style = use_colour ? LOG_BOLD LOG_WHITE : "";
+    char prefix[128];
+    snprintf(prefix, sizeof prefix, "%s%s%6s%s  %s%-15s%s  ", timestamp,
+             dur_style, dur, use_colour ? LOG_RESET : "",
+             use_colour ? LOG_DIM : "", client_address, use_colour ? LOG_RESET : "");
 
     log_message(prefix, colour, "%-9s %-7s %s%s%s%s", status, type, name,
                 bracket ? " (" : "", detail ? detail : "", bracket ? ")" : "");

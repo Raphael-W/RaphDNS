@@ -9,6 +9,10 @@
 #define LOG_RED "\033[31m"
 #define LOG_GREEN "\033[32m"
 #define LOG_YELLOW "\033[33m"
+#define LOG_WHITE "\033[97m"
+#define LOG_BOLD "\033[1m"
+#define LOG_DIM "\033[90m"
+#define LOG_RESET "\033[0m"
 
 time_t now_seconds(void);
 uint64_t now_nanos(void);

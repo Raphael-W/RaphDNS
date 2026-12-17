@@ -38,13 +38,13 @@ uint64_t fnv1a(uint64_t h, const uint8_t *data, const size_t len) {
     return h;
 }
 
-// Writes the local date and time into out as "[YYYY-MM-DD HH:MM:SS] ", returning the number of characters written
+// Writes the local time into out as "[HH:MM:SS] ", returning the number of characters written
 // Exposed so callers that align columns know the prefix's width
 int log_timestamp(char *out, const size_t len) {
     const time_t now = time(NULL);
     struct tm local;
     char timestamp[32] = "unknown time";
-    if (localtime_r(&now, &local)) strftime(timestamp, sizeof timestamp, "%Y-%m-%d %H:%M:%S", &local);
+    if (localtime_r(&now, &local)) strftime(timestamp, sizeof timestamp, "%H:%M:%S", &local);
     return snprintf(out, len, "[%s] ", timestamp);
 }
 

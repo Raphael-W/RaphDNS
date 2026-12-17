@@ -45,17 +45,17 @@ static void test_wall_clock_is_unix_time(void) {
 static void test_log_timestamp_format(void) {
     char buf[64];
     const int n = log_timestamp(buf, sizeof buf);
-    CHECK(n == 22); // "[YYYY-MM-DD HH:MM:SS] "
+    CHECK(n == 11); // "[HH:MM:SS] "
     CHECK((int)strlen(buf) == n);
-    CHECK(buf[0] == '[' && buf[20] == ']' && buf[21] == ' ');
-    CHECK(buf[5] == '-' && buf[8] == '-' && buf[11] == ' ' && buf[14] == ':' && buf[17] == ':');
-    CHECK(isdigit((unsigned char)buf[1]) && isdigit((unsigned char)buf[19]));
+    CHECK(buf[0] == '[' && buf[9] == ']' && buf[10] == ' ');
+    CHECK(buf[3] == ':' && buf[6] == ':');
+    CHECK(isdigit((unsigned char)buf[1]) && isdigit((unsigned char)buf[8]));
 }
 
 // Like snprintf, a short buffer is truncated but the full width is still returned
 static void test_log_timestamp_truncates(void) {
     char buf[5];
-    CHECK(log_timestamp(buf, sizeof buf) == 22);
+    CHECK(log_timestamp(buf, sizeof buf) == 11);
     CHECK(strlen(buf) == 4);
 }
 
