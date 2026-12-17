@@ -42,6 +42,7 @@ query *pending_find_client(const struct sockaddr_in *client, const uint16_t clie
     return NULL;
 }
 
+// Returns the in-progress client lookup for the same question, or NULL if there isn't one
 query *pending_find_question(const dns_question *question) {
     for (int i = 0; i < PENDING_SIZE; i++) {
         query *q = &table[i];

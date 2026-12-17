@@ -18,6 +18,7 @@ typedef enum {
     EQUAL = 1,
 } question_compare;
 
+// Returns EQUAL if a and b have the same name (ignoring case) and type, DIFFERENT_TYPE if only the name matches
 static question_compare compare_questions(const dns_question *a, const dns_question *b) {
     const bool same_name = strcasecmp(a->name, b->name) == 0;
     const bool same_type = a->type == b->type;
@@ -26,6 +27,8 @@ static question_compare compare_questions(const dns_question *a, const dns_quest
     return NOT_EQUAL;
 }
 
+// Appends a TXT record for q to p's answers, with text formatted like printf
+// Returns 0 on success, or -1 if the text is over 255 bytes or memory couldn't be allocated
 __attribute__((format(printf, 3, 4)))
 static int add_txt_answer_record(dns_question *q, dns_packet *p, const char *fmt, ...) {
     char txt[256];
@@ -55,6 +58,8 @@ static int add_txt_answer_record(dns_question *q, dns_packet *p, const char *fmt
     return 0;
 }
 
+// Fills reply with the answer to a CHAOS class query (version.server, id.server, stats.server, alltime.stats.server)
+// Returns CHAOS_NO_DATA for a known name with the wrong type, and CHAOS_REFUSED for an unknown name
 chaos_status chaos_get_reply(dns_packet *packet, dns_packet *reply) {
     reply->question = packet->question;
     reply->qr = 1;

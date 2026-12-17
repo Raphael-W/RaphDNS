@@ -16,11 +16,13 @@ static sqlite3 *db;
 static sqlite3_stmt *insert_stmt;
 static time_t commit_due_time = 0;
 
+// Logs SQLite's most recent error message
 static void log_db_error(void) {
     if (!db) return;
     log_message("SQLITE ERROR: ", LOG_RED, "%s", sqlite3_errmsg(db));
 }
 
+// Commits any pending queries, then closes the database
 void close_db(void) {
     commit_queries();
 
@@ -31,6 +33,8 @@ void close_db(void) {
     db = NULL;
 }
 
+// Creates the queries table and its index if they don't exist yet
+// Returns SQLITE_OK on success, otherwise closes the database and returns the error
 static int init_db(void) {
     const char* sql =
         "PRAGMA journal_mode=WAL;"
@@ -60,6 +64,8 @@ static int init_db(void) {
     return exec_status;
 }
 
+// Opens (or creates) the query log at filename, ready for queries to be saved
+// Returns SQLITE_OK on success, otherwise the SQLite error code
 int open_db(const char *filename) {
     int open_status = sqlite3_open(filename, &db);
     if (open_status != SQLITE_OK) {
@@ -82,6 +88,8 @@ int open_db(const char *filename) {
     return prep_status;
 }
 
+// Inserts a query into the log, starting a transaction if one isn't open so inserts are batched
+// question and detail can be NULL
 static void save_query(const char *status, const dns_question *question, const char *detail, const struct sockaddr_in *addr, const uint64_t elapsed) {
     if (!db) return;
 
@@ -116,6 +124,7 @@ static void save_query(const char *status, const dns_question *question, const c
     sqlite3_reset(insert_stmt);
 }
 
+// Commits the open transaction, if there is one, so the saved queries are written to disk
 void commit_queries(void) {
     if (!db) return;
     if (sqlite3_get_autocommit(db) == 0) {
@@ -125,6 +134,7 @@ void commit_queries(void) {
     else commit_due_time = now_seconds() + COMMIT_INTERVAL;
 }
 
+// Returns when the open transaction should be committed, or 0 if there isn't one
 time_t query_log_commit_due(void) {
     return commit_due_time;
 }
@@ -207,6 +217,7 @@ static void print_query(const char *colour, const char *status, const dns_questi
                 bracket ? " (" : "", detail ? detail : "", bracket ? ")" : "");
 }
 
+// Saves a query to the log, and prints it too if verbose
 void log_query(const char *colour, const char *status, const dns_question *question, const char *detail, const struct sockaddr_in *addr, const uint64_t elapsed, const bool verbose) {
     if (verbose) print_query(colour, status, question, detail, addr, elapsed);
 

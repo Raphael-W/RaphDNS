@@ -42,6 +42,7 @@ bool config_init(config *c) {
     return c->interface && c->counts_file && c->blocklists && c->blocklists[0] && c->allowed;
 }
 
+// Frees every blocklist path, leaving c with none
 static void free_blocklists(config *c) {
     for (size_t i = 0; i < c->blocklist_count; i++) free(c->blocklists[i]);
     free(c->blocklists);
@@ -49,6 +50,7 @@ static void free_blocklists(config *c) {
     c->blocklist_count = 0;
 }
 
+// Frees everything c allocated
 void config_free(config *c) {
     free(c->interface);
     free(c->local_records);

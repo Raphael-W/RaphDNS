@@ -35,6 +35,7 @@ static bool verbose = false; // Whether to log every query, which costs throughp
 
 static volatile sig_atomic_t stop_requested = 0; // Set by SIGINT/SIGTERM, so the counts can be saved before exiting
 
+// Signal handler for SIGINT/SIGTERM: asks the main loop to stop
 static void request_stop(int sig) {
     (void)sig;
     stop_requested = 1;
@@ -76,6 +77,7 @@ static int udp_socket(void) {
     return sock;
 }
 
+// Returns the earlier of a and b, where 0 means unset
 static time_t earliest(time_t a, time_t b) {
     if (!a) return b;
     if (!b) return a;

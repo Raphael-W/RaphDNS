@@ -16,6 +16,7 @@
 #define DECAY_THRESHOLD 0.25
 #define PREFETCH_MIN_TTL 30
 
+// Returns true if a and b have the same name (ignoring case), type and class
 static bool question_equal(const dns_question *a, const dns_question *b) {
     return strcasecmp(a->name, b->name) == 0 && (a->type == b->type) && (a->class == b->class);
 }
@@ -36,6 +37,7 @@ static uint64_t key_hash(const dns_question *q) {
     return fnv1a(h, rest, sizeof rest);
 }
 
+// Returns an empty table with bucket_count buckets, or one with 0 buckets if they couldn't be allocated
 query_counts query_counts_create(size_t bucket_count) {
     query_counts new_query_counts = {0};
     new_query_counts.buckets = calloc(bucket_count, sizeof *new_query_counts.buckets);
@@ -45,6 +47,7 @@ query_counts query_counts_create(size_t bucket_count) {
     return new_query_counts;
 }
 
+// Moves every entry into a new array of new_count buckets. Leaves c unchanged if it can't be allocated
 void resize_query_counts(query_counts *c, size_t new_count) {
     question_entry **new_buckets = calloc(new_count, sizeof *new_buckets);
     if (!new_buckets) return;
@@ -64,6 +67,7 @@ void resize_query_counts(query_counts *c, size_t new_count) {
     c->bucket_count = new_count;
 }
 
+// Frees every entry and the buckets, leaving c empty
 void query_counts_free(query_counts *c) {
     for (size_t i = 0; i < c->bucket_count; i++) {
         question_entry *e = c->buckets[i];
@@ -112,6 +116,7 @@ static question_entry *query_counts_find_or_add(query_counts *c, const dns_quest
     return e;
 }
 
+// Adds 1 to q's count, adding it to the table if it's not there yet
 void query_counts_increment(query_counts *c, const dns_question *q) {
     question_entry *e = query_counts_find_or_add(c, q);
     if (e) e->count++;
@@ -187,6 +192,7 @@ int query_counts_load(query_counts *c, const char *path, const double half_life)
     return loaded;
 }
 
+// Returns q's count, or 0 if it isn't in the table
 double query_counts_lookup(query_counts *c, const dns_question *q) {
     const uint64_t hash = key_hash(q);
     question_entry **pp = &c->buckets[hash % c->bucket_count];
@@ -202,6 +208,8 @@ double query_counts_lookup(query_counts *c, const dns_question *q) {
     return 0;
 }
 
+// Decays every count, dropping ones that fall below DECAY_THRESHOLD
+// Refills h with the most popular questions whose cached answers live long enough to be worth prefetching
 void popular_refresh(cache *c, query_counts *qc, heap *h, const double decay_factor) {
     h->entry_count = 0;
     for (size_t i = 0; i < qc->bucket_count; i++) {
@@ -223,6 +231,7 @@ void popular_refresh(cache *c, query_counts *qc, heap *h, const double decay_fac
 
 // === MIN HEAP ===
 
+// Adds q at the end of the heap and swaps it upwards until its parent is smaller
 static void sift_up(heap *h, question_entry *q) {
     size_t i = h->entry_count;
     h->questions[i] = q;
@@ -235,6 +244,7 @@ static void sift_up(heap *h, question_entry *q) {
     h->entry_count++;
 }
 
+// Replaces the smallest entry with q and swaps it downwards until its children are bigger
 static void sift_down(heap *h, question_entry *q) {
     size_t i = 0;
     h->questions[i] = q;
@@ -254,6 +264,7 @@ static void sift_down(heap *h, question_entry *q) {
     }
 }
 
+// Returns an empty heap that holds up to count entries, or one with capacity 0 if it couldn't be allocated
 heap heap_create(size_t count) {
     heap h = {0};
     h.questions = calloc(count + 1, sizeof(*h.questions));
@@ -262,6 +273,8 @@ heap heap_create(size_t count) {
     return h;
 }
 
+// Adds q if the heap has room, or if it's bigger than the smallest entry, which it then replaces
+// Returns true if q was added
 bool heap_offer(heap *h, question_entry *q) {
     if (h->capacity == 0) return false;
     if (h->entry_count >= h->capacity && h->questions[0]->count >= q->count) return false;

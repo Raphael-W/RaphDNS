@@ -239,6 +239,8 @@ static void cache_entry_insert(cache *c, const dns_question *q, dns_record *r, c
     }
 }
 
+// Copies src into dest, giving dest its own copy of the rdata
+// Returns 0 on success, or -1 if the rdata couldn't be allocated
 static int copy_record(dns_record *dest, const dns_record *src) {
     *dest = *src;
     if (src->rdlength == 0) {
@@ -252,10 +254,13 @@ static int copy_record(dns_record *dest, const dns_record *src) {
     return 0;
 }
 
+// Returns true if the record has the question's name (ignoring case), type and class
 static bool record_matches_key(const dns_record *r, const dns_question *q) {
     return strcasecmp(r->name, q->name) == 0 && q->type == r->type && q->class == r->class;
 }
 
+// Groups a section's records into RRsets by name, type and class, and caches each one with the smallest TTL in it
+// Records outside zone are skipped, as are additional records that aren't glue
 static void insert_section(cache *c, const dns_packet *p, const dns_record *r, const size_t count, const trust_level trust, const char *zone, const bool prefetched) {
     if (count == 0) return;
     bool used[count];
@@ -372,6 +377,8 @@ void cache_free(cache *c) {
     c->entry_count = 0;
 }
 
+// Caches every RRset in a response from a server for zone, following the CNAME chain to find the real answer
+// A negative reply (NXDOMAIN or no data) is cached using its SOA, so it can be answered without asking again
 void cache_insert(cache *c, const dns_packet *p, const char *zone, const bool prefetched) {
     char cache_under[256];
     follow_cname_chain(p->question.name, p->answers, p->an_count, cache_under, sizeof cache_under);
@@ -446,6 +453,8 @@ static const cache_entry *answer_entry_lookup(cache *c, dns_question key) {
     return cache_entry_lookup(c, &key);
 }
 
+// Fills out with the cached answer to q, or its cached negative reply. Returns false if it isn't cached
+// If follow_cname_chain, the cached CNAMEs leading to the answer come first. prefetched can be NULL
 bool cache_lookup(cache *c, const dns_question *q, dns_packet *out, bool *prefetched, bool follow_cname_chain) {
     dns_question key = {.type = q->type, .class = q->class};
     strncpy(key.name, q->name, sizeof key.name - 1);

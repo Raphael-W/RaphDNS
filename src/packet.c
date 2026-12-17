@@ -104,6 +104,8 @@ static void read_name(bit_reader *r, char *out, const size_t out_size) {
     if (jumps) r->bit = resume;
 }
 
+// Remembers that the name in was written at p_offset, so later copies can point to it
+// Does nothing if the offset is too big for a pointer or the table is full
 static void name_table_add(name_table *t, const char *in, const size_t p_offset) {
     if (p_offset > 0x3FFF) return; // maximum pointer
     const name_entry e = {.offset = p_offset, .suffix = in};
@@ -141,6 +143,7 @@ int name_to_wire(const char *name, uint8_t *out, const size_t out_size) {
     return w.ok ? (int)(w.bit / 8) : -1;
 }
 
+// Returns the entry for a name already written that matches in (ignoring case), or NULL if there isn't one
 static const name_entry *find_name_occurrence(const name_table *t, const char *in) {
     for (size_t i = 0; i < t->count; i++) {
         if (strcasecmp(t->entries[i].suffix, in) == 0) {
@@ -150,6 +153,7 @@ static const name_entry *find_name_occurrence(const name_table *t, const char *i
     return NULL;
 }
 
+// Writes a hostname to the buffer in w as DNS labels, replacing the longest already written suffix with a pointer to it
 static void write_compressed_name(bit_writer *w, name_table *t, const char *in) {
     while (*in) {
         const size_t len = strcspn(in, ".");
