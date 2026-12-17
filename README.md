@@ -11,6 +11,7 @@
 - Handles many lookups at once on a single thread
 - Uses only ~25MB of memory
 - Logs every query with `-v`, colour-coded by outcome
+- Saves every query to an SQLite database with `-q`, written in batches every few seconds
 
 ## How it works
 
@@ -71,11 +72,11 @@ Measured on an Apple M4 Pro with the client and server on the same machine, over
 
 These are best-case figures: nearly all queries are cache hits for 20 domains, with no network between client and server.
 
-In real use on a Raspberry Pi ( >30 hours and >60,000 queries):
-- **39.4%** of queries were prefetched (popular domains)
-- **20.0%** were answered from the regular cache.
-- **31.6%** needed resolving
-- **8.2%** were blocked.
+In real use on a Raspberry Pi on a home network( >65 hours and >115,000 queries):
+- **45.0%** of queries were prefetched (popular domains)
+- **14.8%** were answered from the regular cache.
+- **30.3%** needed resolving
+- **9.1%** were blocked.
 - **0.8%** were from local + other
 
 ## Roadmap
@@ -95,9 +96,6 @@ In real use on a Raspberry Pi ( >30 hours and >60,000 queries):
 - [ ] Implement IPv6 support
 - [ ] Implement QNAME minimisation, sending each server only as much of the name as it needs (RFC 9156)
 - [ ] PTR records for private IPs shouldn't go upstream and answer with NXDOMAIN if no such name exists (RFC 6303)
-
-### Logging
-- [x] Write all queries to an SQLite database (in batches)
 
 ### CLI
 - [ ] Add a command to the CLI to analyse the saved queries (filter, dump to CSV etc.)
