@@ -100,6 +100,7 @@ In real use on a Raspberry Pi on a home network( >65 hours and >115,000 queries)
 - [ ] Serve stale answers when upstream servers can't be reached (RFC 8767)
 - [ ] Prime the root NS records into the cache at startup, so `dig +trace` works (RFC 8109)
 - [ ] Save the cache to a file on exit and reload it at startup, to avoid cold starts
+- [ ] Coalesce requests, so clients asking the same uncached question share one resolution instead of each starting their own
 
 ### Security
 - [ ] Randomise the source port of each upstream query, adding up to 16 bits of entropy against Kaminsky-style cache poisoning
@@ -111,6 +112,7 @@ In real use on a Raspberry Pi on a home network( >65 hours and >115,000 queries)
 - [ ] Implement IPv6 support
 - [ ] Implement QNAME minimisation, sending each server only as much of the name as it needs (RFC 9156)
 - [ ] PTR records for private IPs shouldn't go upstream and answer with NXDOMAIN if no such name exists (RFC 6303)
+- [ ] Include an SOA record in blocked NXDOMAIN responses, so clients can cache them instead of asking again (RFC 2308)
 
 ### CLI
 - [ ] Add a command to the CLI to analyse the saved queries (filter, dump to CSV etc.)
