@@ -118,9 +118,6 @@ In real use on a Raspberry Pi on a home network( >65 hours and >115,000 queries)
 - [ ] Add a command to the CLI to analyse the saved queries (filter, dump to CSV etc.)
 - [ ] Add a CLI command to resolve a single domain (like `dig`)
 
-### Memory
-- [ ] Reduce memory use by storing cached names at their actual length instead of in 256-byte buffers
-
 ## Credits
 
 The included blocklist is [HaGeZi's Multi PRO](https://github.com/hagezi/dns-blocklists).
