@@ -33,7 +33,7 @@ static uint32_t min_u32(const uint32_t a, const uint32_t b) {
 
 // Reads the MINIMUM field (the last 4 bytes) from an SOA record's rdata into out
 // Returns false if the rdata is too short to be a valid SOA
-static bool soa_minimum(const dns_record *rec, uint32_t *out) {
+static bool soa_minimum(const cache_record *rec, uint32_t *out) {
     if (rec->rdlength < 22) return false; // Two names (1 byte each) + 5 * 32-bit fields
     const uint8_t *m = rec->rdata + rec->rdlength - 4;
     *out = (uint32_t)m[0] << 24 | (uint32_t)m[1] << 16 | (uint32_t)m[2] << 8 | m[3];
@@ -41,9 +41,9 @@ static bool soa_minimum(const dns_record *rec, uint32_t *out) {
 }
 
 // Caps each SOA record's TTL in the authority section at its MINIMUM field, as RFC 2308 requires for negative caching
-static void clamp_soa_ttls(dns_record *r, const size_t record_count) {
+static void clamp_soa_ttls(cache_record *r, const size_t record_count) {
     for (size_t i = 0; i < record_count; i++) {
-        dns_record *rec = &r[i];
+        cache_record *rec = &r[i];
         uint32_t minimum;
         if (rec->type == DNS_TYPE_SOA && soa_minimum(rec, &minimum)) {
             rec->ttl = min_u32(rec->ttl, minimum);
@@ -51,9 +51,18 @@ static void clamp_soa_ttls(dns_record *r, const size_t record_count) {
     }
 }
 
+// Frees each record's rdata, then the array itself. Does nothing if records is NULL
+static void cache_free_records(cache_record *records, uint16_t count) {
+    if (!records) return;
+    for (uint16_t i = 0; i < count; i++) {
+        free(records[i].rdata);
+    }
+    free(records);
+}
+
 // Returns the smallest TTL in the packet (the record that will expire first), ignoring OPT records
 // Capped at TTL_MAX, or 0 if there are no records to check
-static uint32_t records_min_ttl(const dns_record *r, const size_t record_count) {
+static uint32_t records_min_ttl(const cache_record *r, const size_t record_count) {
     uint32_t min_ttl = -1;
     for (size_t i = 0; i < record_count; i++) {
         if (r[i].type != DNS_TYPE_OPT) {
@@ -94,7 +103,9 @@ static int sweep_expired(cache *c) {
             cache_entry *e = *pp;
             if (e->expires_at < now) {
                 *pp = e->next;
-                free_records(e->records, e->record_count);
+                cache_free_records(e->records, e->record_count);
+                free(e->name);
+                free(e->soa_name);
                 free(e);
                 c->entry_count--;
                 removed_count++;
@@ -132,7 +143,9 @@ static void remove_next_expired(cache *c, const int count) {
             cache_entry *e = *pp;
             if (e == soon_to_expire[i]) {
                 *pp = e->next;
-                free_records(e->records, e->record_count);
+                cache_free_records(e->records, e->record_count);
+                free(e->name);
+                free(e->soa_name);
                 free(e);
                 c->entry_count--;
                 break;
@@ -151,7 +164,9 @@ static const cache_entry *cache_entry_lookup(cache *c, const dns_question *q) {
         cache_entry *e = *pp;
         if (e->expires_at < now_seconds()) {
             *pp = e->next;
-            free_records(e->records, e->record_count);
+            cache_free_records(e->records, e->record_count);
+            free(e->name);
+            free(e->soa_name);
             free(e);
             c->entry_count--;
             continue;
@@ -165,14 +180,15 @@ static const cache_entry *cache_entry_lookup(cache *c, const dns_question *q) {
     return NULL;
 }
 
-// Takes ownership of p and adds it to the cache, growing the cache if it's too full
-// p is freed instead if it can't be cached
-static void cache_entry_insert(cache *c, const dns_question *q, dns_record *r, const size_t record_count, const trust_level trust, const record_kind kind, const bool prefetched) {
+// Takes ownership of the records in r and caches them under q, growing the cache if it's too full
+// soa_name is the SOA's own name for a negative entry, or NULL for a positive one
+// r is freed instead if it can't be cached
+static void cache_entry_insert(cache *c, const dns_question *q, cache_record *r, const size_t record_count, const trust_level trust, const record_kind kind, const bool prefetched, const char *soa_name) {
     const uint64_t hash = key_hash(q);
     const uint32_t ttl = records_min_ttl(r, record_count);
 
     if (ttl == 0) {
-        free_records(r, record_count);
+        cache_free_records(r, record_count);
         return;
     } // Not cacheable
 
@@ -182,17 +198,31 @@ static void cache_entry_insert(cache *c, const dns_question *q, dns_record *r, c
     }
 
     cache_entry *e = malloc(sizeof *e);
-    if (!e) {
-        free_records(r, record_count);
+    if (!e) { // Error allocating memory
+        cache_free_records(r, record_count);
         return;
-    } // Error allocating memory
+    }
 
     const time_t now = now_seconds();
     e->hash = hash;
     e->ttl = ttl;
     e->expires_at = now + ttl;
     e->updated_at = now;
-    strncpy(e->name, q->name, sizeof q->name);
+    size_t name_len = strlen(q->name) + 1;
+    e->name = malloc(name_len);
+    if (!e->name) {
+        cache_free_records(r, record_count);
+        free(e);
+        return;
+    }
+    strncpy(e->name, q->name, name_len);
+    e->soa_name = soa_name ? strdup(soa_name) : NULL;
+    if (soa_name && !e->soa_name) {
+        cache_free_records(r, record_count);
+        free(e->name);
+        free(e);
+        return;
+    }
     e->type = q->type;
     e->class = q->class;
     e->records = r;
@@ -205,18 +235,24 @@ static void cache_entry_insert(cache *c, const dns_question *q, dns_record *r, c
     cache_entry *lookup = (cache_entry *)cache_entry_lookup(c, q);
     if (lookup) {
         if (lookup->trust > trust) {
+            cache_free_records(r, record_count);
+            free(e->name);
+            free(e->soa_name);
             free(e);
-            free_records(r, record_count);
             return;
         }
         if (lookup->trust == trust && lookup->trust == TRUST_AUTHORITY && q->type == DNS_TYPE_NS) {
+            cache_free_records(r, record_count);
+            free(e->name);
+            free(e->soa_name);
             free(e);
-            free_records(r, record_count);
             return;
         }
 
         // Swap the new contents into the existing entry, keeping its place in the chain
-        free_records(lookup->records, lookup->record_count);
+        cache_free_records(lookup->records, lookup->record_count);
+        free(lookup->name); // Replaced by e's copy of the name
+        free(lookup->soa_name);
         e->next = lookup->next;
         *lookup = *e;
         free(e);
@@ -239,10 +275,35 @@ static void cache_entry_insert(cache *c, const dns_question *q, dns_record *r, c
     }
 }
 
-// Copies src into dest, giving dest its own copy of the rdata
+// Copies src into dest without its name (the entry holds it), giving dest its own copy of the rdata
 // Returns 0 on success, or -1 if the rdata couldn't be allocated
-static int copy_record(dns_record *dest, const dns_record *src) {
-    *dest = *src;
+static int record_to_cache(cache_record *dest, const dns_record *src) {
+    dest->type = src->type;
+    dest->class = src->class;
+    dest->ttl = src->ttl;
+    dest->rdlength = src->rdlength;
+
+    if (src->rdlength == 0) {
+        dest->rdata = NULL;
+        return 0;
+    }
+    uint8_t *new_rdata = malloc(src->rdlength);
+    if (!new_rdata) { return -1; }
+    dest->rdata = new_rdata;
+    memcpy(new_rdata, src->rdata, src->rdlength);
+    return 0;
+}
+
+// Copies a cached record into dest, naming it entry_name and giving dest its own copy of the rdata
+// Returns 0 on success, or -1 if the rdata couldn't be allocated
+static int record_from_cache(dns_record *dest, const cache_record *src, const char* entry_name) {
+    dest->type = src->type;
+    dest->class = src->class;
+    dest->ttl = src->ttl;
+    dest->rdlength = src->rdlength;
+
+    strcpy(dest->name, entry_name);
+
     if (src->rdlength == 0) {
         dest->rdata = NULL;
         return 0;
@@ -291,15 +352,15 @@ static void insert_section(cache *c, const dns_packet *p, const dns_record *r, c
             }
         }
 
-        dns_record *rrset = calloc(record_count, sizeof *rrset);
+        cache_record *rrset = calloc(record_count, sizeof *rrset);
         if (!rrset) return;
 
         int n = 0;
         for (size_t j = i; j < count; j++) {
             if (used[j]) continue;
             if (record_matches_key(&r[j], &rrset_q)) {
-                if (copy_record(rrset + n, &r[j]) < 0) {
-                    free_records(rrset, n);
+                if (record_to_cache(rrset + n, &r[j]) < 0) {
+                    cache_free_records(rrset, n);
                     return;
                 }
                 (rrset + n)->ttl = min_ttl;
@@ -307,7 +368,7 @@ static void insert_section(cache *c, const dns_packet *p, const dns_record *r, c
                 used[j] = true;
             }
         }
-        cache_entry_insert(c, &rrset_q, rrset, record_count, trust, KIND_POSITIVE, prefetched);
+        cache_entry_insert(c, &rrset_q, rrset, record_count, trust, KIND_POSITIVE, prefetched, NULL);
     }
 }
 
@@ -366,7 +427,9 @@ void cache_free(cache *c) {
         cache_entry *e = c->buckets[i];
         while (e) {
             cache_entry *next = e->next;
-            free_records(e->records, e->record_count);
+            cache_free_records(e->records, e->record_count);
+            free(e->name);
+            free(e->soa_name);
             free(e);
             e = next;
         }
@@ -404,13 +467,13 @@ void cache_insert(cache *c, const dns_packet *p, const char *zone, const bool pr
 
     // A negative reply needs an SOA, as its TTL is the only way to know how long to cache it for
     if ((nxdomain || no_data) && soa) {
-        dns_record *soa_copy = malloc(sizeof *soa_copy);
-        if (soa_copy && copy_record(soa_copy, soa) == 0) {
+        cache_record *soa_copy = malloc(sizeof *soa_copy);
+        if (soa_copy && record_to_cache(soa_copy, soa) == 0) {
             clamp_soa_ttls(soa_copy, 1);
 
             dns_question key = {.type = nxdomain ? 0 : p->question.type, .class = p->question.class};
             strncpy(key.name, cache_under, sizeof key.name - 1);
-            cache_entry_insert(c, &key, soa_copy, 1, p->aa ? TRUST_ANSWER_AUTHORITATIVE : TRUST_ANSWER_NON_AUTHORITATIVE, nxdomain ? KIND_NXDOMAIN : KIND_NO_DATA, prefetched);
+            cache_entry_insert(c, &key, soa_copy, 1, p->aa ? TRUST_ANSWER_AUTHORITATIVE : TRUST_ANSWER_NON_AUTHORITATIVE, nxdomain ? KIND_NXDOMAIN : KIND_NO_DATA, prefetched, soa->name);
         } else free(soa_copy);
     }
 
@@ -435,7 +498,7 @@ static bool walk_cname_chain(cache *c, const dns_question *q, char *end, const s
         if (*count == MAX_CNAME_REFERRALS) return false;
         if (expiry && (!*expiry || cname->expires_at < *expiry)) *expiry = cname->expires_at;
         if (ttl && (!*ttl || cname->ttl < *ttl)) *ttl = cname->ttl;
-        record_rdata_name(cname->records, key.name, sizeof key.name);
+        rdata_name(cname->records->rdata, cname->records->rdlength, key.name, sizeof key.name);
         cname = cache_entry_lookup(c, &key);
         (*count)++;
     }
@@ -476,12 +539,12 @@ bool cache_lookup(cache *c, const dns_question *q, dns_packet *out, bool *prefet
         strncpy(cname_q.name, q->name, sizeof cname_q.name - 1);
         for (size_t n = 0; n < cname_count; n++) {
             const cache_entry *cname = cache_entry_lookup(c, &cname_q);
-            if (!cname || copy_record(out->answers + n, cname->records) < 0) { // cname is NULL if it expired since the first pass
+            if (!cname || record_from_cache(out->answers + n, cname->records, cname->name) < 0) { // cname is NULL if it expired since the first pass
                 free_records(out->answers, n);
                 out->answers = NULL;
                 return false;
             }
-            record_rdata_name(cname->records, cname_q.name, sizeof cname_q.name);
+            rdata_name(cname->records->rdata, cname->records->rdlength, cname_q.name, sizeof cname_q.name);
         }
     }
 
@@ -503,7 +566,7 @@ bool cache_lookup(cache *c, const dns_question *q, dns_packet *out, bool *prefet
         out->answers = answers;
 
         for (size_t i = 0; i < result->record_count; i++) {
-            if (copy_record(out->answers + cname_count + i, result->records + i) < 0) {
+            if (record_from_cache(out->answers + cname_count + i, result->records + i, result->name) < 0) {
                 free_records(out->answers, cname_count + i);
                 out->answers = NULL;
                 return false;
@@ -524,7 +587,7 @@ bool cache_lookup(cache *c, const dns_question *q, dns_packet *out, bool *prefet
             return false;
         }
         for (size_t i = 0; i < result->record_count; i++) {
-            if (copy_record(out->authority + i, result->records + i) < 0) {
+            if (record_from_cache(out->authority + i, result->records + i, result->soa_name) < 0) {
                 free_records(out->authority, i);
                 free_records(out->answers, cname_count);
                 out->authority = out->answers = NULL;

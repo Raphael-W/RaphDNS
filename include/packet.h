@@ -81,6 +81,7 @@ typedef struct {
     dns_record *additional;
 } dns_packet;
 
+bool rdata_name(const uint8_t *rdata, uint16_t rdlength, char *out, size_t out_size);
 bool record_rdata_name(const dns_record *rec, char *out, size_t out_size);
 const char *strip_label(const char *name);
 bool name_in_zone(const char *name, const char *zone);

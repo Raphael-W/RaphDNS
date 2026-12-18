@@ -238,11 +238,16 @@ static void read_rdata(bit_reader *r, dns_record *rec) {
     memcpy(rec->rdata, tmp, rec->rdlength);
 }
 
-// Reads a name from the record's rdata into out. Returns a success bool
-bool record_rdata_name(const dns_record *rec, char *out, const size_t out_size) {
-    bit_reader r = {.buf = rec->rdata, .size = rec->rdlength, .bit = 0, .ok = true};
+// Reads a name from rdata (rdlength bytes long) into out. Returns a success bool
+bool rdata_name(const uint8_t *rdata, const uint16_t rdlength, char *out, const size_t out_size) {
+    bit_reader r = {.buf = rdata, .size = rdlength, .bit = 0, .ok = true};
     read_name(&r, out, out_size);
     return r.ok;
+}
+
+// Reads a name from the record's rdata into out. Returns a success bool
+bool record_rdata_name(const dns_record *rec, char *out, const size_t out_size) {
+    return rdata_name(rec->rdata, rec->rdlength, out, out_size);
 }
 
 // Returns the pointer at the start of the second label in the name

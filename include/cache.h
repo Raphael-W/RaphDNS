@@ -18,15 +18,24 @@ typedef enum {
     KIND_NO_DATA = 2
 } record_kind;
 
+typedef struct {
+    uint16_t type;     // A/AAAA/CNAME etc.
+    uint16_t class;    // Network
+    uint32_t ttl;      // Time to live (cache length)
+    uint16_t rdlength; // Byte length of resource data
+    uint8_t *rdata;    // Resource data (e.g. IP address)
+} cache_record;
+
 typedef struct cache_entry {
     uint64_t hash;
     time_t expires_at;
     time_t ttl;
     time_t updated_at;
-    char name[256];
+    char *name;
+    char *soa_name; // Owner of the SOA in a negative entry (its zone), NULL for positive entries
     uint16_t type;
     uint16_t class;
-    dns_record *records;
+    cache_record *records;
     size_t record_count;
     trust_level trust;
     record_kind kind;
