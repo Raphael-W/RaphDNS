@@ -23,6 +23,7 @@ size_t get_block_count(void);
 size_t get_local_count(void);
 time_t get_avg_cache_response_time(void);
 time_t get_avg_resolve_response_time(void);
+size_t get_memory(void);
 
 double get_resolve_percent(void);
 double get_cache_percent(void);

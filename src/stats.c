@@ -3,6 +3,10 @@
 #include <stdio.h>
 #include <time.h>
 
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
+
 static time_t start_time = 0;
 static size_t query_count = 0;
 static size_t resolve_count = 0;
@@ -25,20 +29,41 @@ void add_cache_response_time(time_t time) { total_cache_response_time += time; }
 void add_resolve_response_time(time_t time) { total_resolve_response_time += time; }
 
 // === GETTERS ===
-time_t get_uptime() { return now_seconds() - start_time; }
-size_t get_query_count() { return query_count; }
-size_t get_resolve_count() { return resolve_count; }
-size_t get_cache_count() { return cache_count; }
-size_t get_prefetch_count() { return prefetch_count; }
-size_t get_block_count() { return block_count; }
-size_t get_local_count() { return local_count; }
-time_t get_avg_cache_response_time() {
+time_t get_uptime(void) { return now_seconds() - start_time; }
+size_t get_query_count(void) { return query_count; }
+size_t get_resolve_count(void) { return resolve_count; }
+size_t get_cache_count(void) { return cache_count; }
+size_t get_prefetch_count(void) { return prefetch_count; }
+size_t get_block_count(void) { return block_count; }
+size_t get_local_count(void) { return local_count; }
+time_t get_avg_cache_response_time(void) {
     if (cache_count == 0) return 0;
     return total_cache_response_time / cache_count;
 }
-time_t get_avg_resolve_response_time() {
+time_t get_avg_resolve_response_time(void) {
     if (resolve_count == 0) return 0;
     return total_resolve_response_time / resolve_count;
+}
+// Returns the current memory usage in bytes, or 0 if it can't be read
+size_t get_memory(void) {
+#ifdef __APPLE__
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
+    return (size_t)info.phys_footprint;
+#elif defined(__linux__)
+    FILE *file = fopen("/proc/self/status", "r");
+    if (file == NULL) return 0;
+    char line[256];
+    size_t kb = 0;
+    while (fgets(line, sizeof line, file) != NULL) {
+        if (sscanf(line, "VmRSS: %zu kB", &kb) == 1) break;
+    }
+    fclose(file);
+    return kb * 1024;
+#else
+    return 0;
+#endif
 }
 
 // === PERCENTAGES ===

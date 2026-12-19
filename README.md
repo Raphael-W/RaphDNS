@@ -73,7 +73,7 @@ dig @127.0.0.1 CH TXT stats.server
 | `version.server` | The server version                                              |
 | `id.server`      | The machine's hostname                                                         |
 | `stats.server`   | Uptime, query counts and percentages for each outcome, and average response times since the server started |
-| `alltime.stats.server` | The same stats over the whole query log (needs `-q`)                           |
+| `all.stats.server` | The same stats over the whole query log (needs `-q`)                           |
 
 ## Performance
 

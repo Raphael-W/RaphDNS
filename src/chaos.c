@@ -58,7 +58,7 @@ static int add_txt_answer_record(dns_question *q, dns_packet *p, const char *fmt
     return 0;
 }
 
-// Fills reply with the answer to a CHAOS class query (version.server, id.server, stats.server, alltime.stats.server)
+// Fills reply with the answer to a CHAOS class query (version.server, id.server, stats.server, all.stats.server)
 // Returns CHAOS_NO_DATA for a known name with the wrong type, and CHAOS_REFUSED for an unknown name
 chaos_status chaos_get_reply(dns_packet *packet, dns_packet *reply) {
     reply->question = packet->question;
@@ -103,11 +103,12 @@ chaos_status chaos_get_reply(dns_packet *packet, dns_packet *reply) {
         if (add_txt_answer_record(q, reply, "Local: %zu (%.1f%%)", get_local_count(), get_local_percent()) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Avg cached response: %.2fms", (double)get_avg_cache_response_time() / 1e6) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Avg resolved response: %.2fms", (double)get_avg_resolve_response_time() / 1e6) == -1) return CHAOS_ERROR;
+        if (add_txt_answer_record(q, reply, "Memory: %.1fMB", (double)get_memory() / (1024 * 1024)) == -1) return CHAOS_ERROR;
         return CHAOS_ANSWER;
     }
     else if (comp == DIFFERENT_TYPE) return CHAOS_NO_DATA;
 
-    comp = compare_questions(&packet->question, &(dns_question){.name = "alltime.stats.server", .type = DNS_TYPE_TXT});
+    comp = compare_questions(&packet->question, &(dns_question){.name = "all.stats.server", .type = DNS_TYPE_TXT});
     if (comp == EQUAL) {
         dns_question *q = &packet->question;
         query_log_totals t;
