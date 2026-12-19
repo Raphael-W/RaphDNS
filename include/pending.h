@@ -21,7 +21,6 @@ typedef struct {
 
 // A query that has been sent upstream and is waiting for a reply
 typedef struct query {
-    bool in_use;
     uint16_t id;               // ID sent upstream (also picks the slot)
     uint16_t client_id;        // ID the client used, restored before replying
     struct sockaddr_in client; // Where to send the reply

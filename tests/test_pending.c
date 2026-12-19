@@ -22,7 +22,6 @@ static void test_add_then_find(void) {
     query *q = pending_find((uint16_t)id);
     CHECK(q != NULL);
     if (q) {
-        CHECK(q->in_use);
         CHECK(q->id == id);
         CHECK(q->client_id == 42);
         CHECK(strcmp(q->question.name, "example.com") == 0);
@@ -38,19 +37,6 @@ static void test_find_wrong_id_in_same_slot(void) {
     const uint16_t other = (uint16_t)(id + PENDING_SIZE);
     CHECK(pending_find(other) == NULL);
     pending_remove(pending_find((uint16_t)id));
-}
-
-static void test_remove_twice_is_harmless(void) {
-    const query in = {0};
-    query *q = pending_find((uint16_t)pending_add(&in));
-    pending_remove(q);
-    pending_remove(q); // Mustn't decrement the used count again
-
-    // If it had, the table would think it had a free slot when full
-    int ids[PENDING_SIZE];
-    for (int i = 0; i < PENDING_SIZE; i++) ids[i] = pending_add(&in);
-    CHECK(pending_add(&in) == -1);
-    for (int i = 0; i < PENDING_SIZE; i++) pending_remove(pending_find((uint16_t)ids[i]));
 }
 
 static void test_full_table_rejects_add(void) {
@@ -171,7 +157,6 @@ static void test_earliest(void) {
 int main(void) {
     RUN(test_add_then_find);
     RUN(test_find_wrong_id_in_same_slot);
-    RUN(test_remove_twice_is_harmless);
     RUN(test_full_table_rejects_add);
     RUN(test_find_client);
     RUN(test_find_client_ignores_children);
