@@ -101,6 +101,7 @@ In real use on a Raspberry Pi on a home network( >65 hours and >115,000 queries)
 - [ ] Prime the root NS records into the cache at startup, so `dig +trace` works (RFC 8109)
 - [ ] Save the cache to a file on exit and reload it at startup, to avoid cold starts
 - [ ] Coalesce requests, so clients asking the same uncached question share one resolution instead of each starting their own
+- [ ] Add predictive prefetching, refreshing names before they are expected to be queried
 
 ### Security
 - [ ] Randomise the source port of each upstream query, adding up to 16 bits of entropy against Kaminsky-style cache poisoning
@@ -113,6 +114,12 @@ In real use on a Raspberry Pi on a home network( >65 hours and >115,000 queries)
 - [ ] Implement QNAME minimisation, sending each server only as much of the name as it needs (RFC 9156)
 - [ ] PTR records for private IPs shouldn't go upstream and answer with NXDOMAIN if no such name exists (RFC 6303)
 - [ ] Include an SOA record in blocked NXDOMAIN responses, so clients can cache them instead of asking again (RFC 2308)
+
+### Logging and storage
+- [ ] Store all persistent data (e.g. the popular query counts) in the SQLite database instead of separate files
+  - [ ] Make the database mandatory
+- [ ] Investigate why the `queries.db-shm` and `queries.db-wal` files persist, and whether the database is always closed cleanly
+- [ ] Consider updating the stats from `log_query` instead of separately in `network.c`
 
 ### CLI
 - [ ] Add a command to the CLI to analyse the saved queries (filter, dump to CSV etc.)
