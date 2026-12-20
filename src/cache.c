@@ -486,18 +486,22 @@ void cache_insert(cache *c, const dns_packet *p, const char *zone, const bool pr
 // count gets how many CNAMEs were followed, expiry the earliest expiry along the chain, and ttl the smallest TTL along it
 // expiry and ttl are 0 if there were no CNAMEs, and either can be NULL if it isn't needed
 // Returns false if the chain is too long or loops
-static bool walk_cname_chain(cache *c, const dns_question *q, char *end, const size_t end_size, size_t *count, time_t *expiry, time_t *ttl) {
+static bool walk_cname_chain(cache *c, const dns_question *q, char *end, const size_t end_size, size_t *count, time_t *expiry, time_t *ttl, double *min_ttl_fraction) {
     dns_question key = {.type = DNS_TYPE_CNAME, .class = q->class};
     strncpy(key.name, q->name, sizeof key.name - 1);
     *count = 0;
     if (expiry) *expiry = 0;
     if (ttl) *ttl = 0;
+    if (min_ttl_fraction) *min_ttl_fraction = 1.0;
 
     const cache_entry *cname = cache_entry_lookup(c, &key);
     while (cname && cname->kind == KIND_POSITIVE) {
         if (*count == MAX_CNAME_REFERRALS) return false;
         if (expiry && (!*expiry || cname->expires_at < *expiry)) *expiry = cname->expires_at;
         if (ttl && (!*ttl || cname->ttl < *ttl)) *ttl = cname->ttl;
+        double fraction = (double)(cname->expires_at - now_seconds()) / cname->ttl;
+        if (min_ttl_fraction && fraction < *min_ttl_fraction) *min_ttl_fraction = fraction;
+        
         rdata_name(cname->records->rdata, cname->records->rdlength, key.name, sizeof key.name);
         cname = cache_entry_lookup(c, &key);
         (*count)++;
@@ -527,7 +531,7 @@ bool cache_lookup(cache *c, const dns_question *q, dns_packet *out, bool *prefet
     if (follow_cname_chain && q->type != DNS_TYPE_CNAME) { // Follow CNAME chain
         // First pass only finds the end of the chain and counts it, so answers can be allocated at the right size
         time_t chain_expiry;
-        if (!walk_cname_chain(c, q, key.name, sizeof key.name, &cname_count, &chain_expiry, NULL)) return false;
+        if (!walk_cname_chain(c, q, key.name, sizeof key.name, &cname_count, &chain_expiry, NULL, NULL)) return false;
 
         if (cname_count > 0) { // calloc(0) may return NULL without failing
             out->answers = calloc(cname_count, sizeof *out->answers);
@@ -613,7 +617,7 @@ time_t cache_lookup_expiry(cache *c, const dns_question *q) {
     size_t cname_count = 0;
     time_t expiry = 0;
 
-    if (q->type != DNS_TYPE_CNAME && !walk_cname_chain(c, q, key.name, sizeof key.name, &cname_count, &expiry, NULL)) return 0;
+    if (q->type != DNS_TYPE_CNAME && !walk_cname_chain(c, q, key.name, sizeof key.name, &cname_count, &expiry, NULL, NULL)) return 0;
 
     const cache_entry *result = answer_entry_lookup(c, key);
     if (!result) return 0;
@@ -630,11 +634,29 @@ time_t cache_lookup_ttl(cache *c, const dns_question *q) {
     size_t cname_count = 0;
     time_t ttl = 0;
 
-    if (q->type != DNS_TYPE_CNAME && !walk_cname_chain(c, q, key.name, sizeof key.name, &cname_count, NULL, &ttl)) return 0;
+    if (q->type != DNS_TYPE_CNAME && !walk_cname_chain(c, q, key.name, sizeof key.name, &cname_count, NULL, &ttl, NULL)) return 0;
 
     const cache_entry *result = answer_entry_lookup(c, key);
     if (!result) return 0;
 
     if (!ttl || result->ttl < ttl) ttl = result->ttl;
     return ttl;
+}
+
+// Returns the fraction (0 to 1) of its TTL the cached answer to q has left, or 0 if it isn't cached
+// Follows the CNAME chain like cache_lookup, giving the smallest fraction of any link in the chain
+double cache_lookup_ttl_fraction_remaining(cache *c, const dns_question *q) {
+    dns_question key = {.type = q->type, .class = q->class};
+    strncpy(key.name, q->name, sizeof key.name - 1);
+    size_t cname_count = 0;
+    double fraction = 1.0;
+
+    if (q->type != DNS_TYPE_CNAME && !walk_cname_chain(c, q, key.name, sizeof key.name, &cname_count, NULL, NULL, &fraction)) return 0;
+
+    const cache_entry *result = answer_entry_lookup(c, key);
+    if (!result) return 0;
+    double result_fraction = (double)(result->expires_at - now_seconds()) / result->ttl;
+
+    if (result_fraction < fraction) fraction = result_fraction;
+    return fraction;
 }

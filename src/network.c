@@ -30,6 +30,7 @@
 #define DECAY_FACTOR pow(0.5, ((double)POPULAR_REFRESH_INTERVAL / POPULAR_HALF_LIFE))
 #define POPULAR_CAPACITY 300
 #define REFETCH_THRESHOLD_SECS 5
+#define EXPIRING_THRESHOLD 0.1
 
 static bool verbose = false; // Whether to log every query, which costs throughput
 
@@ -221,6 +222,26 @@ static int write_reply(uint8_t *out, const size_t limit, dns_packet reply) {
     return create_dns_packet(out, limit, &reply);
 }
 
+// Starts resolving the question again to refresh its cache entry, without replying to any client
+// Returns whether the first query was sent
+static bool start_background_refresh(cache *c, const int sock_up, dns_question *question) {
+    query q = {.question = *question, .original = *question, .start_time = now_nanos(), .background_refresh = true};
+    int id = pending_add(&q);
+    if (id < 0) return false;
+    
+    query *pq = pending_find(id);
+    uint8_t out[512];
+    int out_len;
+    char next_ip[INET_ADDRSTRLEN];
+
+    if (resolver_start(c, pq, out, sizeof out, &out_len, next_ip) != RESOLVE_SEND ||
+        !send_to_server(sock_up, next_ip, out, out_len)) {
+        pending_remove(pq);
+        return false;
+    }
+    return true;
+}
+
 // Reads all waiting client packets: answers each query from the cache, or starts resolving it if it isn't cached
 static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, list *blocklist, local_records *l_records, const config *cfg) {
     // Fetches all packets until EAGAIN (no more to fetch)
@@ -268,6 +289,7 @@ static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, lis
 
         uint8_t response_buf[BUF_SIZE];
         ssize_t response_length = 0;
+        bool prefetch = false;
 
         // Ignore packets marked as responses
         if (packet.qr == 1) {
@@ -341,6 +363,10 @@ static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, lis
                 reply.rd = packet.rd;
                 reply.ra = 1;
                 reply.aa = 0;
+
+                if (cache_lookup_ttl_fraction_remaining(c, &packet.question) <= EXPIRING_THRESHOLD && !pending_find_question(&packet.question) && packet.rd != 0) { // Expiring soon
+                    prefetch = true;
+                }
                 response_length = write_reply(response_buf, client_limit(&packet), reply);
                 free_dns_packet(&cached);
                 if (response_length > 0) {
@@ -381,6 +407,9 @@ static void handle_client(int sock, int sock_up, cache *c, query_counts *qc, lis
         }
         if (response_length > 0) {
             sendto(sock, response_buf, response_length, 0, (struct sockaddr *)&client, client_len);
+            if (prefetch) {
+                start_background_refresh(c, sock_up, &packet.question);
+            }
         }
         free_dns_packet(&packet);
     }
@@ -489,20 +518,8 @@ static time_t popular_refetch_expiring(heap *h, cache *c, int up_sock) {
         const time_t expiry = cache_lookup_expiry(c, &e->question);
         if (expiry - now_seconds() <= REFETCH_THRESHOLD_SECS) {
             if (e->refetched_expiry != expiry && !pending_find_question(&e->question)) {
-                query q = {.question = e->question, .original = e->question, .start_time = now_nanos(), .background_refresh = true};
-                int id = pending_add(&q);
-                if (id >= 0) {
-                    query *pq = pending_find(id);
-                    uint8_t out[512];
-                    int out_len;
-                    char next_ip[INET_ADDRSTRLEN];
-
-                    if (resolver_start(c, pq, out, sizeof out, &out_len, next_ip) != RESOLVE_SEND ||
-                        !send_to_server(up_sock, next_ip, out, out_len)) {
-                        pending_remove(pq);
-                    } else {
-                        e->refetched_expiry = expiry;
-                    }
+                if (start_background_refresh(c, up_sock, &e->question)) {
+                    e->refetched_expiry = expiry;
                 }
             }
         } else earliest_expiry = earliest(earliest_expiry, expiry - REFETCH_THRESHOLD_SECS);
