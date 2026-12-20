@@ -1,31 +1,52 @@
-# RaphDNS: a Recursive DNS Resolver
+# RaphDNS: a Fast DNS Resolver for Home Networks
 
-![Query log from running with -v, showing resolved, cached, blocked and rejected queries](docs/screenshot.png)
+Built to be one of the fastest home DNS resolvers. Most home traffic is the same names over and over, so RaphDNS learns what these are and can prepare them before your devices ask for them.
+
+![Query log with verbose mode (-v), showing resolved, cached, blocked and rejected queries](docs/screenshot.png)
 
 ## Features
-- Resolves from the root servers
+
+**Fast**
+- Prefetches the names your home uses most, so they're answered from the cache
+- Light enough for a Raspberry Pi, using only ~20MB of memory
+
+**Private and secure**
+- Resolves directly from the root servers, with no third-party resolver seeing all your queries
 - Blocks ads, trackers and malware using [HaGeZi's Multi PRO](https://github.com/hagezi/dns-blocklists) blocklist of around 250,000 domains
-- Answers local names like `nas.home.arpa` from a hosts-style file, including reverse lookups
-- Caches answers until their TTL expires
-- Prefetches popular domains before they expire, so they can be answered from the cache
-- Handles many lookups at once on a single thread
-- Uses only ~15MB of memory
+- Only answers devices on your private network by default
+
+**Made for home**
+- Gives your devices local names like `nas.home.arpa` from a hosts-style file, including reverse lookups
+- Reports live stats over DNS, including the cache hit rate and response times
 - Logs every query with `-v`, colour-coded by outcome
-- Saves every query to an SQLite database with `-q`, written in batches every few seconds
+- Saves every query to an SQLite database with `-q`
 
-## How it works
+## Smart prefetching
 
-When a query arrives, the server checks the blocklist, then the cache, and only then starts a lookup from the root.
+Home traffic is repetitive: the same devices ask for the same names all day. RaphDNS learns which ones matter and keeps them cached, so the answer is usually ready before it's asked for. On a real home network running RaphDNS, **65%** of queries are answered from the cache (excluding local and blocked domains).
 
-**Packet parsing:** A bounds-checked bit reader and writer handle the DNS wire format, so malformed packets are rejected rather than read out of bounds. Compression pointers are followed with a jump limit, which stops a crafted packet from causing an infinite loop.
+- **Popular domains:** the 300 most popular names are refreshed just before they expire
+- **Refresh on use:** any name queried in the last 10% of its TTL is answered from the cache, then refreshed in the background
+- **Next:** predicting which names will be needed before they are queried
 
-**Recursive resolution:** Each lookup moves from the root to the TLD to the authoritative server, trying the next server on a timeout or error. It also follows CNAME chains and resolves nameservers that arrive without glue records as child lookups. A query budget shared across each lookup stops circular dependencies from recursing forever.
+## Performance
 
-**Event loop:** A single thread uses `poll()` and non-blocking sockets to handle many lookups at once, so a slow nameserver never holds up other clients. In-flight queries are kept in a fixed-size table, each with its own timeout. Replies are only accepted if the query ID, source address and question all match, which makes spoofing harder.
+Measured on an Apple M4 Pro with the client and server on the same machine, over loopback, with query logging off:
 
-**Cache:** A chained hash table using FNV-1a, which grows as it fills. Entries are keyed on name, type and class, ignoring case in the name. TTLs count down while a response is cached, and expired entries are evicted during lookups. Popular domains, ranked by a query count that decays over time, are prefetched shortly before they expire, and the counts are saved to disk so they survive restarts.
+| Measurement                               | Result                              |
+|-------------------------------------------|-------------------------------------|
+| Cached lookup (p50, one client)           | ~25 µs                              |
+| Cached throughput (10 clients, 30 s runs) | ~100,000 queries/sec on one thread  |
+| Uncached lookup                           | ~85–260 ms, depending on the domain |
 
-**Domain blocking:** Blocklists are loaded at startup into an open-addressing hash table. Each lookup checks the name and all of its parent domains, so blocking `example.com` also blocks `ads.example.com`. CNAME targets are checked too, which catches trackers hidden behind a first-party subdomain. Blocked names get an `NXDOMAIN` response.
+These are best-case figures: nearly all queries are cache hits for 20 domains, with no network between client and server.
+
+In real use on a Raspberry Pi on a home network (>65 hours and >115,000 queries):
+- **45.0%** of queries were prefetched (popular domains)
+- **14.8%** were answered from the regular cache.
+- **30.3%** needed resolving
+- **9.1%** were blocked.
+- **0.8%** were from local + other
 
 ## Getting started
 
@@ -34,7 +55,7 @@ Requires CMake 3.20+ and a C17 compiler. Developed on macOS, and tested on macOS
 ```sh
 cmake -S . -B build
 cmake --build build
-sudo ./build/dns    # Port 53 requires root
+sudo ./build/raphdns    # Port 53 requires root
 ```
 
 Then, from another terminal:
@@ -75,24 +96,9 @@ dig @127.0.0.1 CH TXT stats.server
 | `stats.server`   | Uptime, query counts and percentages for each outcome, and average response times since the server started |
 | `all.stats.server` | The same stats over the whole query log (needs `-q`)                           |
 
-## Performance
+## How it works
 
-Measured on an Apple M4 Pro with the client and server on the same machine, over loopback, with query logging off:
-
-| Measurement                               | Result                              |
-|-------------------------------------------|-------------------------------------|
-| Cached lookup (p50, one client)           | ~25 µs                              |
-| Cached throughput (10 clients, 30 s runs) | ~100,000 queries/sec on one thread  |
-| Uncached lookup                           | ~85–260 ms, depending on the domain |
-
-These are best-case figures: nearly all queries are cache hits for 20 domains, with no network between client and server.
-
-In real use on a Raspberry Pi on a home network( >65 hours and >115,000 queries):
-- **45.0%** of queries were prefetched (popular domains)
-- **14.8%** were answered from the regular cache.
-- **30.3%** needed resolving
-- **9.1%** were blocked.
-- **0.8%** were from local + other
+Written from scratch in C. Each query is checked against the blocklist, then local names, then the cache, and only then looked up from the root. Everything runs on a single thread using `poll()` and non-blocking sockets.
 
 ## Roadmap
 
