@@ -79,6 +79,7 @@ double get_block_percent(void) { return percent(block_count, query_count); }
 double get_local_percent(void) { return percent(local_count, query_count); }
 // Percentage of cache hits that were prefetched
 double get_prefetch_percent(void) { return percent(prefetch_count, cache_count); }
+double get_cache_hit_percent(void) { return percent(cache_count, resolve_count + cache_count); }
 
 // === FORMATTING ===
 // Writes the uptime as e.g. "3d 4h 12m 5s", leaving out leading units that are 0

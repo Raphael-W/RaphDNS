@@ -94,8 +94,10 @@ chaos_status chaos_get_reply(dns_packet *packet, dns_packet *reply) {
         format_uptime(uptime, sizeof uptime);
         dns_question *q = &packet->question;
 
+        if (add_txt_answer_record(q, reply, "Memory: %.1fMB", (double)get_memory() / (1024 * 1024)) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Uptime: %s", uptime) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Queries: %zu", get_query_count()) == -1) return CHAOS_ERROR;
+        if (add_txt_answer_record(q, reply, "Cache hit rate: %.1f%%", get_cache_hit_percent()) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Resolved: %zu (%.1f%%)", get_resolve_count(), get_resolve_percent()) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Cached: %zu (%.1f%%)", get_cache_count(), get_cache_percent()) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Prefetched: %zu (%.1f%% of cached)", get_prefetch_count(), get_prefetch_percent()) == -1) return CHAOS_ERROR;
@@ -103,7 +105,6 @@ chaos_status chaos_get_reply(dns_packet *packet, dns_packet *reply) {
         if (add_txt_answer_record(q, reply, "Local: %zu (%.1f%%)", get_local_count(), get_local_percent()) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Avg cached response: %.2fms", (double)get_avg_cache_response_time() / 1e6) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Avg resolved response: %.2fms", (double)get_avg_resolve_response_time() / 1e6) == -1) return CHAOS_ERROR;
-        if (add_txt_answer_record(q, reply, "Memory: %.1fMB", (double)get_memory() / (1024 * 1024)) == -1) return CHAOS_ERROR;
         return CHAOS_ANSWER;
     }
     else if (comp == DIFFERENT_TYPE) return CHAOS_NO_DATA;
@@ -126,9 +127,11 @@ chaos_status chaos_get_reply(dns_packet *packet, dns_packet *reply) {
         }
         const double total = t.total > 0 ? (double)t.total : 1; // Avoids dividing by 0
         const double cached = t.cached > 0 ? (double)t.cached : 1;
+        const double answered = t.cached + t.resolved > 0 ? (double)(t.cached + t.resolved) : 1;
 
         if (add_txt_answer_record(q, reply, "Since: %s", since) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Queries: %lld", (long long)t.total) == -1) return CHAOS_ERROR;
+        if (add_txt_answer_record(q, reply, "Cache hit rate: %.1f%%", 100.0 * t.cached / answered) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Resolved: %lld (%.1f%%)", (long long)t.resolved, 100.0 * t.resolved / total) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Cached: %lld (%.1f%%)", (long long)t.cached, 100.0 * t.cached / total) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Prefetched: %lld (%.1f%% of cached)", (long long)t.prefetched, 100.0 * t.prefetched / cached) == -1) return CHAOS_ERROR;

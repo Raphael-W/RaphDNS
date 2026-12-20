@@ -30,6 +30,7 @@ double get_cache_percent(void);
 double get_block_percent(void);
 double get_local_percent(void);
 double get_prefetch_percent(void);
+double get_cache_hit_percent(void);
 
 int format_uptime(char *out, size_t out_size);
 
