@@ -9,6 +9,6 @@
 
 #define QUERY_TIMEOUT_SECONDS 2
 
-int network_listen(const config *cfg, list *blocklist, local_records *l_records);
+int network_listen(const config *cfg, blocklist *bl, local_records *l_records);
 
 #endif // DNS_NETWORK_H

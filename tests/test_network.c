@@ -189,8 +189,8 @@ static void test_reply_is_blocked(void) {
     FILE *f = fopen(path, "w");
     if (f) { fputs("ads.example.com\n", f); fclose(f); }
 
-    list *l = list_create(8);
-    load_blocklist(path, l);
+    blocklist *l = blocklist_create(8);
+    blocklist_load(path, l);
     unlink(path);
     rmdir(dir);
 
@@ -209,7 +209,7 @@ static void test_reply_is_blocked(void) {
     p.answers = &a;
     CHECK(!reply_is_blocked(&p, l));
 
-    list_free(l);
+    blocklist_free(l);
 }
 
 // POPULAR REFETCHING
@@ -242,7 +242,7 @@ static void cache_www(cache *c, const uint32_t ttl) {
 
 // Stands in for a background refresh finishing, so the next rescan doesn't skip the name for being pending
 static void finish_refetch(const dns_question *q) {
-    query *pq = pending_find_question(q);
+    pending_query *pq = pending_find_question(q);
     if (pq) pending_remove(pq);
 }
 
@@ -251,14 +251,14 @@ static void test_refetch_sends_expiring(void) {
     cache c = cache_create(8);
     cache_local_nameserver(&c);
     cache_www(&c, REFETCH_THRESHOLD_SECS - 2);
-    question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
-    heap h = heap_create(4);
-    heap_offer(&h, &e);
+    popular_question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
+    popular_heap h = popular_heap_create(4);
+    popular_heap_offer(&h, &e);
     const int sock = open_upstream();
     REQUIRE(sock >= 0);
 
     popular_refetch_expiring(&h, &c, sock);
-    const query *pq = pending_find_question(&e.question);
+    const pending_query *pq = pending_find_question(&e.question);
     CHECK(pq && pq->background_refresh);
     CHECK(e.refetched_expiry == cache_lookup_expiry(&c, &e.question));
 
@@ -273,9 +273,9 @@ static void test_refetch_once_per_expiry(void) {
     cache c = cache_create(8);
     cache_local_nameserver(&c);
     cache_www(&c, REFETCH_THRESHOLD_SECS - 2);
-    question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
-    heap h = heap_create(4);
-    heap_offer(&h, &e);
+    popular_question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
+    popular_heap h = popular_heap_create(4);
+    popular_heap_offer(&h, &e);
     const int sock = open_upstream();
     REQUIRE(sock >= 0);
 
@@ -296,9 +296,9 @@ static void test_refetch_again_after_new_expiry(void) {
     cache c = cache_create(8);
     cache_local_nameserver(&c);
     cache_www(&c, REFETCH_THRESHOLD_SECS - 2);
-    question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
-    heap h = heap_create(4);
-    heap_offer(&h, &e);
+    popular_question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
+    popular_heap h = popular_heap_create(4);
+    popular_heap_offer(&h, &e);
     const int sock = open_upstream();
     REQUIRE(sock >= 0);
 
@@ -323,9 +323,9 @@ static void test_refetch_skips_fresh(void) {
     cache c = cache_create(8);
     cache_local_nameserver(&c);
     cache_www(&c, 300);
-    question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
-    heap h = heap_create(4);
-    heap_offer(&h, &e);
+    popular_question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
+    popular_heap h = popular_heap_create(4);
+    popular_heap_offer(&h, &e);
     const int sock = open_upstream();
     REQUIRE(sock >= 0);
 
@@ -342,9 +342,9 @@ static void test_refetch_skips_fresh(void) {
 static void test_refetch_skips_uncached(void) {
     cache c = cache_create(8);
     cache_local_nameserver(&c);
-    question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
-    heap h = heap_create(4);
-    heap_offer(&h, &e);
+    popular_question_entry e = {.question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}, .count = 1};
+    popular_heap h = popular_heap_create(4);
+    popular_heap_offer(&h, &e);
     const int sock = open_upstream();
     REQUIRE(sock >= 0);
 

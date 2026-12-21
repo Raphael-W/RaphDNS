@@ -193,12 +193,12 @@ static void test_allow_list(void) {
 
 // Bits after the prefix in the network address are ignored, and /0 matches everyone
 static void test_subnet_edges(void) {
-    CHECK(subnet_contains((subnet){addr("192.168.1.99"), 24}, addr("192.168.1.1")));
-    CHECK(subnet_contains((subnet){addr("0.0.0.0"), 0}, addr("8.8.8.8")));
-    CHECK(subnet_contains((subnet){addr("10.0.0.1"), 32}, addr("10.0.0.1")));
-    CHECK(!subnet_contains((subnet){addr("10.0.0.1"), 32}, addr("10.0.0.2")));
-    CHECK(subnet_contains((subnet){addr("172.16.0.0"), 12}, addr("172.31.0.1")));
-    CHECK(!subnet_contains((subnet){addr("172.16.0.0"), 12}, addr("172.32.0.1")));
+    CHECK(config_subnet_contains((config_subnet){addr("192.168.1.99"), 24}, addr("192.168.1.1")));
+    CHECK(config_subnet_contains((config_subnet){addr("0.0.0.0"), 0}, addr("8.8.8.8")));
+    CHECK(config_subnet_contains((config_subnet){addr("10.0.0.1"), 32}, addr("10.0.0.1")));
+    CHECK(!config_subnet_contains((config_subnet){addr("10.0.0.1"), 32}, addr("10.0.0.2")));
+    CHECK(config_subnet_contains((config_subnet){addr("172.16.0.0"), 12}, addr("172.31.0.1")));
+    CHECK(!config_subnet_contains((config_subnet){addr("172.16.0.0"), 12}, addr("172.32.0.1")));
 }
 
 // LAYERS

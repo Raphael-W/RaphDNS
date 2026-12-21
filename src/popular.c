@@ -38,8 +38,8 @@ static uint64_t key_hash(const dns_question *q) {
 }
 
 // Returns an empty table with bucket_count buckets, or one with 0 buckets if they couldn't be allocated
-query_counts query_counts_create(size_t bucket_count) {
-    query_counts new_query_counts = {0};
+popular_counts popular_counts_create(size_t bucket_count) {
+    popular_counts new_query_counts = {0};
     new_query_counts.buckets = calloc(bucket_count, sizeof *new_query_counts.buckets);
     new_query_counts.bucket_count = bucket_count;
 
@@ -48,15 +48,15 @@ query_counts query_counts_create(size_t bucket_count) {
 }
 
 // Moves every entry into a new array of new_count buckets. Leaves c unchanged if it can't be allocated
-void resize_query_counts(query_counts *c, size_t new_count) {
-    question_entry **new_buckets = calloc(new_count, sizeof *new_buckets);
+void popular_counts_resize(popular_counts *c, size_t new_count) {
+    popular_question_entry **new_buckets = calloc(new_count, sizeof *new_buckets);
     if (!new_buckets) return;
 
     for (size_t i = 0; i < c->bucket_count; i++) {
-        question_entry *e = c->buckets[i];
+        popular_question_entry *e = c->buckets[i];
         while (e) {
-            question_entry *next = e->next;
-            question_entry **head = &new_buckets[e->hash % new_count];
+            popular_question_entry *next = e->next;
+            popular_question_entry **head = &new_buckets[e->hash % new_count];
             e->next = *head;
             *head = e;
             e = next;
@@ -68,11 +68,11 @@ void resize_query_counts(query_counts *c, size_t new_count) {
 }
 
 // Frees every entry and the buckets, leaving c empty
-void query_counts_free(query_counts *c) {
+void popular_counts_free(popular_counts *c) {
     for (size_t i = 0; i < c->bucket_count; i++) {
-        question_entry *e = c->buckets[i];
+        popular_question_entry *e = c->buckets[i];
         while (e) {
-            question_entry *next = e->next;
+            popular_question_entry *next = e->next;
             free(e);
             e = next;
         }
@@ -85,17 +85,17 @@ void query_counts_free(query_counts *c) {
 
 // Returns the entry for q, adding one with a count of 0 if there isn't one yet
 // Returns NULL if a new entry couldn't be allocated
-static question_entry *query_counts_find_or_add(query_counts *c, const dns_question *q) {
+static popular_question_entry *popular_counts_find_or_add(popular_counts *c, const dns_question *q) {
     const uint64_t hash = key_hash(q);
-    question_entry **head = &c->buckets[hash % c->bucket_count];
+    popular_question_entry **head = &c->buckets[hash % c->bucket_count];
 
     // First check whether question is in bucket
-    for (question_entry *e = *head; e; e = e->next) {
+    for (popular_question_entry *e = *head; e; e = e->next) {
         if (e->hash == hash && question_equal(&e->question, q)) return e;
     }
 
     // If not, add an entry
-    question_entry *e = malloc(sizeof *e);
+    popular_question_entry *e = malloc(sizeof *e);
     if (!e) return NULL; // Error allocating memory
 
     memcpy(&e->question, q, sizeof e->question);
@@ -111,20 +111,20 @@ static question_entry *query_counts_find_or_add(query_counts *c, const dns_quest
     double load_factor = (double)c->entry_count / (double)c->bucket_count;
     if (load_factor >= MAX_LOAD_FACTOR) {
         const size_t new_size = c->bucket_count * 2;
-        resize_query_counts(c, new_size);
+        popular_counts_resize(c, new_size);
     }
     return e;
 }
 
 // Adds 1 to q's count, adding it to the table if it's not there yet
-void query_counts_increment(query_counts *c, const dns_question *q) {
-    question_entry *e = query_counts_find_or_add(c, q);
+void popular_counts_increment(popular_counts *c, const dns_question *q) {
+    popular_question_entry *e = popular_counts_find_or_add(c, q);
     if (e) e->count++;
 }
 
 // Writes every count to path as "name type class count" lines, after a first line holding the time it was saved
 // Writes to a temporary file first, so a crash part way through can't leave a half-written file behind
-bool query_counts_save(const query_counts *c, const char *path) {
+bool popular_counts_save(const popular_counts *c, const char *path) {
     char tmp_path[PATH_MAX];
     if (snprintf(tmp_path, sizeof tmp_path, "%s.tmp", path) >= (int)sizeof tmp_path) return false;
 
@@ -134,7 +134,7 @@ bool query_counts_save(const query_counts *c, const char *path) {
     // Wall clock time, as monotonic time doesn't carry over between runs
     fprintf(f, "%lld\n", (long long)time(NULL));
     for (size_t i = 0; i < c->bucket_count; i++) {
-        for (const question_entry *e = c->buckets[i]; e; e = e->next) {
+        for (const popular_question_entry *e = c->buckets[i]; e; e = e->next) {
             if (e->count <= DECAY_THRESHOLD) continue;                       // Would be dropped on the next refresh anyway
             const char *name = e->question.name[0] ? e->question.name : "."; // The root is stored as an empty name
             if (strpbrk(name, " \t\r\n")) continue;                          // Would break the line format
@@ -154,7 +154,7 @@ bool query_counts_save(const query_counts *c, const char *path) {
 
 // Adds the counts saved in path, decayed by however long ago they were saved
 // Returns how many entries were loaded, 0 if the file doesn't exist, or -1 if it can't be read
-int query_counts_load(query_counts *c, const char *path, const double half_life) {
+int popular_counts_load(popular_counts *c, const char *path, const double half_life) {
     FILE *f = fopen(path, "r");
     if (!f) return errno == ENOENT ? 0 : -1;
 
@@ -182,7 +182,7 @@ int query_counts_load(query_counts *c, const char *path, const double half_life)
         dns_question q = {.type = (uint16_t)type, .class = (uint16_t)class};
         if (strcmp(name, ".") != 0) strncpy(q.name, name, sizeof q.name - 1);
 
-        question_entry *e = query_counts_find_or_add(c, &q);
+        popular_question_entry *e = popular_counts_find_or_add(c, &q);
         if (!e) break; // Out of memory
         e->count += count;
         loaded++;
@@ -193,13 +193,13 @@ int query_counts_load(query_counts *c, const char *path, const double half_life)
 }
 
 // Returns q's count, or 0 if it isn't in the table
-double query_counts_lookup(query_counts *c, const dns_question *q) {
+double popular_counts_lookup(popular_counts *c, const dns_question *q) {
     const uint64_t hash = key_hash(q);
-    question_entry **pp = &c->buckets[hash % c->bucket_count];
+    popular_question_entry **pp = &c->buckets[hash % c->bucket_count];
 
     // First check whether question is in bucket
     while (*pp) {
-        question_entry *e = *pp;
+        popular_question_entry *e = *pp;
         if (e->hash == hash && question_equal(&e->question, q)) {
             return e->count;
         }
@@ -210,19 +210,19 @@ double query_counts_lookup(query_counts *c, const dns_question *q) {
 
 // Decays every count, dropping ones that fall below DECAY_THRESHOLD
 // Refills h with the most popular questions whose cached answers live long enough to be worth prefetching
-void popular_refresh(cache *c, query_counts *qc, heap *h, const double decay_factor) {
+void popular_refresh(cache *c, popular_counts *qc, popular_heap *h, const double decay_factor) {
     h->entry_count = 0;
     for (size_t i = 0; i < qc->bucket_count; i++) {
-        question_entry **pp = &qc->buckets[i];
+        popular_question_entry **pp = &qc->buckets[i];
         while (*pp) {
-            question_entry *e = *pp;
+            popular_question_entry *e = *pp;
             e->count *= decay_factor;
             if (e->count <= DECAY_THRESHOLD) {
                 *pp = e->next;
                 free(e);
                 qc->entry_count--;
             } else {
-                if (cache_lookup_ttl(c, &e->question) >= PREFETCH_MIN_TTL) heap_offer(h, e);
+                if (cache_lookup_ttl(c, &e->question) >= PREFETCH_MIN_TTL) popular_heap_offer(h, e);
                 pp = &e->next;
             }
         }
@@ -232,11 +232,11 @@ void popular_refresh(cache *c, query_counts *qc, heap *h, const double decay_fac
 // === MIN HEAP ===
 
 // Adds q at the end of the heap and swaps it upwards until its parent is smaller
-static void sift_up(heap *h, question_entry *q) {
+static void sift_up(popular_heap *h, popular_question_entry *q) {
     size_t i = h->entry_count;
     h->questions[i] = q;
     while (i > 0 && h->questions[(i - 1) / 2]->count > h->questions[i]->count) {
-        question_entry *swap = h->questions[(i - 1) / 2];
+        popular_question_entry *swap = h->questions[(i - 1) / 2];
         h->questions[(i - 1) / 2] = h->questions[i];
         h->questions[i] = swap;
         i = (i - 1) / 2;
@@ -245,7 +245,7 @@ static void sift_up(heap *h, question_entry *q) {
 }
 
 // Replaces the smallest entry with q and swaps it downwards until its children are bigger
-static void sift_down(heap *h, question_entry *q) {
+static void sift_down(popular_heap *h, popular_question_entry *q) {
     size_t i = 0;
     h->questions[i] = q;
     while (true) {
@@ -257,7 +257,7 @@ static void sift_down(heap *h, question_entry *q) {
         if (right < h->entry_count && h->questions[right]->count < h->questions[smallest]->count) smallest = right;
         if (smallest == i) break;
 
-        question_entry *swap = h->questions[smallest];
+        popular_question_entry *swap = h->questions[smallest];
         h->questions[smallest] = h->questions[i];
         h->questions[i] = swap;
         i = smallest;
@@ -265,8 +265,8 @@ static void sift_down(heap *h, question_entry *q) {
 }
 
 // Returns an empty heap that holds up to count entries, or one with capacity 0 if it couldn't be allocated
-heap heap_create(size_t count) {
-    heap h = {0};
+popular_heap popular_heap_create(size_t count) {
+    popular_heap h = {0};
     h.questions = calloc(count + 1, sizeof(*h.questions));
     if (h.questions) h.capacity = count;
     else h.capacity = 0;
@@ -275,7 +275,7 @@ heap heap_create(size_t count) {
 
 // Adds q if the heap has room, or if it's bigger than the smallest entry, which it then replaces
 // Returns true if q was added
-bool heap_offer(heap *h, question_entry *q) {
+bool popular_heap_offer(popular_heap *h, popular_question_entry *q) {
     if (h->capacity == 0) return false;
     if (h->entry_count >= h->capacity && h->questions[0]->count >= q->count) return false;
 

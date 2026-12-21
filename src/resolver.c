@@ -84,7 +84,7 @@ static int find_answer(const dns_packet *p, char ips[][INET_ADDRSTRLEN], const i
 
 // Writes the query for q's current server into out and restarts its timeout
 // Returns RESOLVE_SEND, or RESOLVE_FAILED if it's out of queries or the packet can't be created
-static resolve_step next_query(query *q, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
+static resolver_step next_query(pending_query *q, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
     if (q->queries_left <= 0) return RESOLVE_FAILED;
     q->queries_left--;
 
@@ -98,12 +98,12 @@ static resolve_step next_query(query *q, uint8_t *out, const size_t out_size, in
     return RESOLVE_SEND;
 }
 
-static resolve_step next_nameserver(cache *c, query **qp, uint8_t *out, size_t out_size, int *out_len, char *next_ip);
+static resolver_step next_nameserver(cache *c, pending_query **qp, uint8_t *out, size_t out_size, int *out_len, char *next_ip);
 
 // A child lookup failed: its parent tries its next nameserver. With no parent, network.c fails *qp
-static resolve_step lookup_failed(cache *c, query **qp, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
-    query *q = *qp;
-    query *parent = q->parent;
+static resolver_step lookup_failed(cache *c, pending_query **qp, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
+    pending_query *q = *qp;
+    pending_query *parent = q->parent;
     if (!parent) return RESOLVE_FAILED;
 
     parent->queries_left = q->queries_left;
@@ -114,15 +114,15 @@ static resolve_step lookup_failed(cache *c, query **qp, uint8_t *out, const size
 }
 
 // Moves the lookup on to its next server after a timeout or error response
-static resolve_step try_next_server(cache *c, query **qp, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
-    query *q = *qp;
+static resolver_step try_next_server(cache *c, pending_query **qp, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
+    pending_query *q = *qp;
     // Out of addresses: move on to the next saved nameserver, which fails the lookup if there are none left
     if (++q->current >= q->server_count) return next_nameserver(c, qp, out, out_size, out_len, next_ip);
     return next_query(q, out, out_size, out_len, next_ip);
 }
 
 // Begins a lookup from the root servers, sharing the parent's query budget if q is a child lookup
-resolve_step resolver_start(cache *c, query *q, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
+resolver_step resolver_start(cache *c, pending_query *q, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
     dns_question lookup_q = {.type = DNS_TYPE_NS, .class = q->question.class};
     const char *zone = q->question.name;
     q->server_count = 0;
@@ -180,11 +180,11 @@ resolve_step resolver_start(cache *c, query *q, uint8_t *out, const size_t out_s
 }
 
 // Starts a child lookup for the parent's next nameserver. *qp becomes the child, so network.c tracks it
-static resolve_step next_nameserver(cache *c, query **qp, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
-    query *q = *qp;
+static resolver_step next_nameserver(cache *c, pending_query **qp, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
+    pending_query *q = *qp;
     if (q->ns_current >= q->ns_count) return lookup_failed(c, qp, out, out_size, out_len, next_ip);
 
-    query new_child = {.parent = q, .question = {.type = DNS_TYPE_A, .class = DNS_CLASS_IN}};
+    pending_query new_child = {.parent = q, .question = {.type = DNS_TYPE_A, .class = DNS_CLASS_IN}};
     strncpy(new_child.question.name, q->ns_names[q->ns_current++], sizeof new_child.question.name - 1);
 
     // Nameserver's address already cached: carry on with it instead of starting a child lookup
@@ -200,7 +200,7 @@ static resolve_step next_nameserver(cache *c, query **qp, uint8_t *out, const si
     const int child_id = pending_add(&new_child);
     if (child_id < 0) return lookup_failed(c, qp, out, out_size, out_len, next_ip);
 
-    query *child = pending_find(child_id);
+    pending_query *child = pending_find(child_id);
     q->waiting = true;
     *qp = child;
 
@@ -211,9 +211,9 @@ static resolve_step next_nameserver(cache *c, query **qp, uint8_t *out, const si
 }
 
 // A child lookup got a final response: its parent carries on using the nameserver's addresses
-static resolve_step child_finished(cache *c, query **qp, const dns_packet *reply, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
-    query *q = *qp;
-    query *parent = q->parent;
+static resolver_step child_finished(cache *c, pending_query **qp, const dns_packet *reply, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
+    pending_query *q = *qp;
+    pending_query *parent = q->parent;
 
     parent->queries_left = q->queries_left;
     parent->waiting = false;
@@ -227,7 +227,7 @@ static resolve_step child_finished(cache *c, query **qp, const dns_packet *reply
 }
 
 // Saves the names of the referral's nameservers to q, replacing any saved earlier
-static void collect_ns_names(query *q, const dns_packet *reply) {
+static void collect_ns_names(pending_query *q, const dns_packet *reply) {
     q->ns_count = 0;
     q->ns_current = 0;
     for (int i = 0; i < reply->ns_count && q->ns_count < MAX_NS_NAMES; i++) {
@@ -240,7 +240,7 @@ static void collect_ns_names(query *q, const dns_packet *reply) {
 }
 
 // Returns the CNAME to follow if the answer has no records of the requested type, or NULL if it's complete
-static const dns_record *cname_to_follow(const query *q, const dns_packet *reply) {
+static const dns_record *cname_to_follow(const pending_query *q, const dns_packet *reply) {
     if (reply->rcode != DNS_RCODE_NOERROR) return NULL;
     if (q->question.type == DNS_TYPE_CNAME || q->question.type == DNS_TYPE_ANY) return NULL;
 
@@ -254,8 +254,8 @@ static const dns_record *cname_to_follow(const query *q, const dns_packet *reply
 
 // Saves the CNAMEs, then answers from the cache if the target is there, or else restarts the lookup from the root
 // On a cache hit *reply is replaced by the cached packet
-static resolve_step follow_cname(cache *c, query **qp, dns_packet *reply, const dns_record *last, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
-    query *q = *qp;
+static resolver_step follow_cname(cache *c, pending_query **qp, dns_packet *reply, const dns_record *last, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
+    pending_query *q = *qp;
     char target[256];
     if (!record_rdata_name(last, target, sizeof target)) return RESOLVE_FAILED;
 
@@ -264,7 +264,7 @@ static resolve_step follow_cname(cache *c, query **qp, dns_packet *reply, const 
         if (rec->type != DNS_TYPE_CNAME) continue;
         if (q->cname_count == MAX_CNAMES || rec->rdlength > sizeof q->cnames[0].rdata) return RESOLVE_FAILED;
 
-        saved_cname *saved = &q->cnames[q->cname_count++];
+        pending_saved_cname *saved = &q->cnames[q->cname_count++];
         memcpy(saved->name, rec->name, sizeof saved->name);
         saved->ttl = rec->ttl;
         saved->rdlength = rec->rdlength;
@@ -292,7 +292,7 @@ static resolve_step follow_cname(cache *c, query **qp, dns_packet *reply, const 
 }
 
 // Puts the saved CNAMEs in front of the answers, and restores the question the client asked
-void resolver_add_cnames(const query *q, dns_packet *reply) {
+void resolver_add_cnames(const pending_query *q, dns_packet *reply) {
     reply->question = q->original;
     if (q->cname_count == 0) return;
 
@@ -301,7 +301,7 @@ void resolver_add_cnames(const query *q, dns_packet *reply) {
     if (!answers) return;
 
     for (int i = 0; i < q->cname_count; i++) {
-        const saved_cname *saved = &q->cnames[i];
+        const pending_saved_cname *saved = &q->cnames[i];
         dns_record *rec = &answers[i];
         memcpy(rec->name, saved->name, sizeof rec->name);
         rec->type = DNS_TYPE_CNAME;
@@ -321,10 +321,10 @@ void resolver_add_cnames(const query *q, dns_packet *reply) {
 
 // Decides the next step for a lookup from a nameserver's response: retry, follow a CNAME or referral, or finish
 // *qp changes if the step moves the lookup to a parent or child query
-resolve_step resolver_on_response(cache *c, query **qp, dns_packet *reply, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
+resolver_step resolver_on_response(cache *c, pending_query **qp, dns_packet *reply, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
     if (reply->tc) return try_next_server(c, qp, out, out_size, out_len, next_ip);
 
-    query *q = *qp;
+    pending_query *q = *qp;
     if (reply->rcode != DNS_RCODE_NOERROR && reply->rcode != DNS_RCODE_NXDOMAIN) {
         return try_next_server(c, qp, out, out_size, out_len, next_ip);
     }
@@ -359,6 +359,6 @@ resolve_step resolver_on_response(cache *c, query **qp, dns_packet *reply, uint8
 
 // Decides the next step for a lookup whose current server didn't respond in time
 // *qp changes if the step moves the lookup to a parent or child query
-resolve_step resolver_on_timeout(cache *c, query **qp, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
+resolver_step resolver_on_timeout(cache *c, pending_query **qp, uint8_t *out, const size_t out_size, int *out_len, char *next_ip) {
     return try_next_server(c, qp, out, out_size, out_len, next_ip);
 }

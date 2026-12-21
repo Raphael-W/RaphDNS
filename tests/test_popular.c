@@ -18,14 +18,14 @@ static dns_question make_question(const char *name, const uint16_t type) {
 }
 
 // Adds n to the count for name A
-static void increment_n(query_counts *c, const char *name, const int n) {
+static void increment_n(popular_counts *c, const char *name, const int n) {
     const dns_question q = make_question(name, DNS_TYPE_A);
-    for (int i = 0; i < n; i++) query_counts_increment(c, &q);
+    for (int i = 0; i < n; i++) popular_counts_increment(c, &q);
 }
 
-static double count_of(query_counts *c, const char *name) {
+static double count_of(popular_counts *c, const char *name) {
     const dns_question q = make_question(name, DNS_TYPE_A);
-    return query_counts_lookup(c, &q);
+    return popular_counts_lookup(c, &q);
 }
 
 // Caches an A answer for name with the given TTL, so popular_refresh will consider it
@@ -38,20 +38,20 @@ static void cache_a(cache *c, const char *name, const uint32_t ttl) {
     cache_insert(c, &p, "", false);
 }
 
-static question_entry make_entry(const char *name, const double count) {
-    question_entry e = {.question = make_question(name, DNS_TYPE_A), .count = count};
+static popular_question_entry make_entry(const char *name, const double count) {
+    popular_question_entry e = {.question = make_question(name, DNS_TYPE_A), .count = count};
     return e;
 }
 
 // Returns true if every parent's count is no bigger than its children's
-static bool is_min_heap(const heap *h) {
+static bool is_min_heap(const popular_heap *h) {
     for (size_t i = 1; i < h->entry_count; i++) {
         if (h->questions[(i - 1) / 2]->count > h->questions[i]->count) return false;
     }
     return true;
 }
 
-static bool heap_contains(const heap *h, const char *name) {
+static bool heap_contains(const popular_heap *h, const char *name) {
     for (size_t i = 0; i < h->entry_count; i++) {
         if (strcmp(h->questions[i]->question.name, name) == 0) return true;
     }
@@ -59,9 +59,9 @@ static bool heap_contains(const heap *h, const char *name) {
 }
 
 // Returns true if every entry is in the bucket its hash maps to
-static bool entries_in_correct_buckets(const query_counts *c) {
+static bool entries_in_correct_buckets(const popular_counts *c) {
     for (size_t i = 0; i < c->bucket_count; i++) {
-        for (const question_entry *e = c->buckets[i]; e; e = e->next) {
+        for (const popular_question_entry *e = c->buckets[i]; e; e = e->next) {
             if (e->hash % c->bucket_count != i) return false;
         }
     }
@@ -85,30 +85,30 @@ static bool write_file(const char *path, const char *contents) {
 
 // QUERY COUNTS
 static void test_create_query_counts(void) {
-    query_counts c = query_counts_create(8);
+    popular_counts c = popular_counts_create(8);
     CHECK(c.buckets != NULL);
     CHECK(c.bucket_count == 8);
     CHECK(c.entry_count == 0);
-    query_counts_free(&c);
+    popular_counts_free(&c);
 }
 
 static void test_free_empties_query_counts(void) {
-    query_counts c = query_counts_create(8);
+    popular_counts c = popular_counts_create(8);
     increment_n(&c, "example.com", 1);
-    query_counts_free(&c);
+    popular_counts_free(&c);
     CHECK(c.buckets == NULL);
     CHECK(c.bucket_count == 0);
     CHECK(c.entry_count == 0);
 }
 
 static void test_unknown_question_counts_zero(void) {
-    query_counts c = query_counts_create(8);
+    popular_counts c = popular_counts_create(8);
     CHECK(count_of(&c, "example.com") == 0);
-    query_counts_free(&c);
+    popular_counts_free(&c);
 }
 
 static void test_increment_adds_then_counts(void) {
-    query_counts c = query_counts_create(8);
+    popular_counts c = popular_counts_create(8);
     increment_n(&c, "example.com", 1);
     CHECK(count_of(&c, "example.com") == 1);
     CHECK(c.entry_count == 1);
@@ -116,37 +116,37 @@ static void test_increment_adds_then_counts(void) {
     increment_n(&c, "example.com", 2);
     CHECK(count_of(&c, "example.com") == 3);
     CHECK(c.entry_count == 1); // Same question, so no new entry
-    query_counts_free(&c);
+    popular_counts_free(&c);
 }
 
 static void test_counts_ignore_name_case(void) {
-    query_counts c = query_counts_create(8);
+    popular_counts c = popular_counts_create(8);
     increment_n(&c, "Example.COM", 1);
     increment_n(&c, "example.com", 1);
     CHECK(count_of(&c, "EXAMPLE.com") == 2);
     CHECK(c.entry_count == 1);
-    query_counts_free(&c);
+    popular_counts_free(&c);
 }
 
 // Each type and class is counted on its own, since each is prefetched on its own
 static void test_counts_separate_by_type_and_class(void) {
-    query_counts c = query_counts_create(8);
+    popular_counts c = popular_counts_create(8);
     const dns_question a = make_question("example.com", DNS_TYPE_A);
     const dns_question aaaa = make_question("example.com", DNS_TYPE_AAAA);
     dns_question other_class = a;
     other_class.class = 3; // CH
 
-    query_counts_increment(&c, &a);
-    query_counts_increment(&c, &a);
-    query_counts_increment(&c, &aaaa);
-    CHECK(query_counts_lookup(&c, &a) == 2);
-    CHECK(query_counts_lookup(&c, &aaaa) == 1);
-    CHECK(query_counts_lookup(&c, &other_class) == 0);
-    query_counts_free(&c);
+    popular_counts_increment(&c, &a);
+    popular_counts_increment(&c, &a);
+    popular_counts_increment(&c, &aaaa);
+    CHECK(popular_counts_lookup(&c, &a) == 2);
+    CHECK(popular_counts_lookup(&c, &aaaa) == 1);
+    CHECK(popular_counts_lookup(&c, &other_class) == 0);
+    popular_counts_free(&c);
 }
 
 static void test_grows_when_load_factor_reached(void) {
-    query_counts c = query_counts_create(8);
+    popular_counts c = popular_counts_create(8);
     char name[32];
     for (int i = 0; i < 6; i++) { // 6 / 8 = 0.75
         REQUIRE(FORMAT(name, "host%d.example.com", i));
@@ -154,11 +154,11 @@ static void test_grows_when_load_factor_reached(void) {
     }
     CHECK(c.bucket_count == 16);
     CHECK(c.entry_count == 6);
-    query_counts_free(&c);
+    popular_counts_free(&c);
 }
 
 static void test_counts_kept_after_resize(void) {
-    query_counts c = query_counts_create(8);
+    popular_counts c = popular_counts_create(8);
     char name[32];
     for (int i = 0; i < 50; i++) {
         REQUIRE(FORMAT(name, "host%d.example.com", i));
@@ -173,12 +173,12 @@ static void test_counts_kept_after_resize(void) {
         if (count_of(&c, name) != i + 1) all_kept = false;
     }
     CHECK(all_kept);
-    query_counts_free(&c);
+    popular_counts_free(&c);
 }
 
 // HEAP
 static void test_create_heap(void) {
-    heap h = heap_create(4);
+    popular_heap h = popular_heap_create(4);
     CHECK(h.questions != NULL);
     CHECK(h.capacity == 4);
     CHECK(h.entry_count == 0);
@@ -186,17 +186,17 @@ static void test_create_heap(void) {
 }
 
 static void test_zero_capacity_heap_rejects(void) {
-    heap h = {0};
-    question_entry e = make_entry("example.com", 5);
-    CHECK(!heap_offer(&h, &e));
+    popular_heap h = {0};
+    popular_question_entry e = make_entry("example.com", 5);
+    CHECK(!popular_heap_offer(&h, &e));
 }
 
 static void test_offer_fills_heap(void) {
-    heap h = heap_create(3);
-    question_entry a = make_entry("a.com", 5), b = make_entry("b.com", 1), c = make_entry("c.com", 3);
-    CHECK(heap_offer(&h, &a));
-    CHECK(heap_offer(&h, &b));
-    CHECK(heap_offer(&h, &c));
+    popular_heap h = popular_heap_create(3);
+    popular_question_entry a = make_entry("a.com", 5), b = make_entry("b.com", 1), c = make_entry("c.com", 3);
+    CHECK(popular_heap_offer(&h, &a));
+    CHECK(popular_heap_offer(&h, &b));
+    CHECK(popular_heap_offer(&h, &c));
     CHECK(h.entry_count == 3);
     CHECK(h.questions[0] == &b); // Smallest count at the root
     CHECK(is_min_heap(&h));
@@ -205,14 +205,14 @@ static void test_offer_fills_heap(void) {
 
 // Once full, the heap only takes entries that beat its smallest, which they replace
 static void test_full_heap_keeps_largest(void) {
-    heap h = heap_create(3);
-    question_entry entries[] = {make_entry("a.com", 5), make_entry("b.com", 1), make_entry("c.com", 3),
+    popular_heap h = popular_heap_create(3);
+    popular_question_entry entries[] = {make_entry("a.com", 5), make_entry("b.com", 1), make_entry("c.com", 3),
                                 make_entry("d.com", 1), make_entry("e.com", 4), make_entry("f.com", 10)};
-    for (size_t i = 0; i < 3; i++) heap_offer(&h, &entries[i]);
+    for (size_t i = 0; i < 3; i++) popular_heap_offer(&h, &entries[i]);
 
-    CHECK(!heap_offer(&h, &entries[3])); // Ties the smallest, so it isn't worth the swap
-    CHECK(heap_offer(&h, &entries[4]));  // Replaces b.com (1)
-    CHECK(heap_offer(&h, &entries[5]));  // Replaces c.com (3)
+    CHECK(!popular_heap_offer(&h, &entries[3])); // Ties the smallest, so it isn't worth the swap
+    CHECK(popular_heap_offer(&h, &entries[4]));  // Replaces b.com (1)
+    CHECK(popular_heap_offer(&h, &entries[5]));  // Replaces c.com (3)
 
     CHECK(h.entry_count == 3);
     CHECK(heap_contains(&h, "a.com"));
@@ -226,12 +226,12 @@ static void test_full_heap_keeps_largest(void) {
 
 // Many offers in a random order still leave the top counts, in heap order
 static void test_heap_keeps_top_counts(void) {
-    heap h = heap_create(10);
-    question_entry entries[100];
+    popular_heap h = popular_heap_create(10);
+    popular_question_entry entries[100];
     for (int i = 0; i < 100; i++) {
         const int count = (i * 37) % 100; // Every count from 0 to 99, shuffled
         entries[i] = make_entry("example.com", count);
-        heap_offer(&h, &entries[i]);
+        popular_heap_offer(&h, &entries[i]);
     }
     CHECK(h.entry_count == 10);
     CHECK(is_min_heap(&h));
@@ -246,8 +246,8 @@ static void test_heap_keeps_top_counts(void) {
 // REFRESH
 static void test_refresh_decays_counts(void) {
     cache cc = cache_create(8);
-    query_counts c = query_counts_create(8);
-    heap h = heap_create(10);
+    popular_counts c = popular_counts_create(8);
+    popular_heap h = popular_heap_create(10);
     increment_n(&c, "example.com", 8);
 
     popular_refresh(&cc, &c, &h, 0.5);
@@ -256,7 +256,7 @@ static void test_refresh_decays_counts(void) {
     CHECK(count_of(&c, "example.com") == 2);
 
     free(h.questions);
-    query_counts_free(&c);
+    popular_counts_free(&c);
     cache_free(&cc);
 }
 
@@ -265,8 +265,8 @@ static void test_refresh_drops_faded_counts(void) {
     cache cc = cache_create(8);
     cache_a(&cc, "rare.com", 300);
     cache_a(&cc, "popular.com", 300);
-    query_counts c = query_counts_create(8);
-    heap h = heap_create(10);
+    popular_counts c = popular_counts_create(8);
+    popular_heap h = popular_heap_create(10);
     increment_n(&c, "rare.com", 1);
     increment_n(&c, "popular.com", 4);
 
@@ -278,7 +278,7 @@ static void test_refresh_drops_faded_counts(void) {
     CHECK(heap_contains(&h, "popular.com"));
 
     free(h.questions);
-    query_counts_free(&c);
+    popular_counts_free(&c);
     cache_free(&cc);
 }
 
@@ -288,8 +288,8 @@ static void test_refresh_rebuilds_heap(void) {
     cache_a(&cc, "a.com", 300);
     cache_a(&cc, "b.com", 300);
     cache_a(&cc, "c.com", 300);
-    query_counts c = query_counts_create(8);
-    heap h = heap_create(2);
+    popular_counts c = popular_counts_create(8);
+    popular_heap h = popular_heap_create(2);
     increment_n(&c, "a.com", 5);
     increment_n(&c, "b.com", 1);
     increment_n(&c, "c.com", 3);
@@ -307,7 +307,7 @@ static void test_refresh_rebuilds_heap(void) {
     CHECK(is_min_heap(&h));
 
     free(h.questions);
-    query_counts_free(&c);
+    popular_counts_free(&c);
     cache_free(&cc);
 }
 
@@ -317,8 +317,8 @@ static void test_refresh_skips_short_ttls(void) {
     cache_a(&cc, "short.com", 29);
     cache_a(&cc, "edge.com", 30);
     cache_a(&cc, "long.com", 300);
-    query_counts c = query_counts_create(8);
-    heap h = heap_create(10);
+    popular_counts c = popular_counts_create(8);
+    popular_heap h = popular_heap_create(10);
     increment_n(&c, "short.com", 5);
     increment_n(&c, "edge.com", 5);
     increment_n(&c, "long.com", 5);
@@ -331,7 +331,7 @@ static void test_refresh_skips_short_ttls(void) {
     CHECK(count_of(&c, "short.com") == 5);
 
     free(h.questions);
-    query_counts_free(&c);
+    popular_counts_free(&c);
     cache_free(&cc);
 }
 
@@ -339,8 +339,8 @@ static void test_refresh_skips_short_ttls(void) {
 static void test_refresh_skips_uncached(void) {
     cache cc = cache_create(8);
     cache_a(&cc, "cached.com", 300);
-    query_counts c = query_counts_create(8);
-    heap h = heap_create(10);
+    popular_counts c = popular_counts_create(8);
+    popular_heap h = popular_heap_create(10);
     increment_n(&c, "cached.com", 5);
     increment_n(&c, "uncached.com", 5);
 
@@ -350,7 +350,7 @@ static void test_refresh_skips_uncached(void) {
     CHECK(count_of(&c, "uncached.com") == 5);
 
     free(h.questions);
-    query_counts_free(&c);
+    popular_counts_free(&c);
     cache_free(&cc);
 }
 
@@ -359,22 +359,22 @@ static void test_save_then_load_round_trips(void) {
     char path[256];
     tmp_path(path, sizeof path, "round_trip.txt");
 
-    query_counts saved = query_counts_create(8);
+    popular_counts saved = popular_counts_create(8);
     increment_n(&saved, "example.com", 3);
     increment_n(&saved, "www.example.org", 1);
     const dns_question aaaa = make_question("example.com", DNS_TYPE_AAAA);
-    query_counts_increment(&saved, &aaaa);
+    popular_counts_increment(&saved, &aaaa);
 
     // A count that isn't a whole number, to check it survives exactly
     cache cc = cache_create(8);
-    heap h = heap_create(10);
+    popular_heap h = popular_heap_create(10);
     popular_refresh(&cc, &saved, &h, 0.2);
     free(h.questions);
     cache_free(&cc);
-    REQUIRE(query_counts_save(&saved, path));
+    REQUIRE(popular_counts_save(&saved, path));
 
-    query_counts loaded = query_counts_create(8);
-    CHECK(query_counts_load(&loaded, path, HALF_LIFE) == 1); // Only example.com A stays above the threshold
+    popular_counts loaded = popular_counts_create(8);
+    CHECK(popular_counts_load(&loaded, path, HALF_LIFE) == 1); // Only example.com A stays above the threshold
     CHECK(loaded.entry_count == 1);
 
     // Saved and loaded within the same second or two, so barely any decay
@@ -382,8 +382,8 @@ static void test_save_then_load_round_trips(void) {
     const double actual = count_of(&loaded, "example.com");
     CHECK(actual <= expected && actual > expected * 0.9999);
 
-    query_counts_free(&saved);
-    query_counts_free(&loaded);
+    popular_counts_free(&saved);
+    popular_counts_free(&loaded);
     remove(path);
 }
 
@@ -392,18 +392,18 @@ static void test_root_name_round_trips(void) {
     char path[256];
     tmp_path(path, sizeof path, "root.txt");
 
-    query_counts saved = query_counts_create(8);
+    popular_counts saved = popular_counts_create(8);
     const dns_question root = make_question("", DNS_TYPE_NS);
-    query_counts_increment(&saved, &root);
-    query_counts_increment(&saved, &root);
-    REQUIRE(query_counts_save(&saved, path));
+    popular_counts_increment(&saved, &root);
+    popular_counts_increment(&saved, &root);
+    REQUIRE(popular_counts_save(&saved, path));
 
-    query_counts loaded = query_counts_create(8);
-    CHECK(query_counts_load(&loaded, path, HALF_LIFE) == 1);
-    CHECK(query_counts_lookup(&loaded, &root) > 1.99);
+    popular_counts loaded = popular_counts_create(8);
+    CHECK(popular_counts_load(&loaded, path, HALF_LIFE) == 1);
+    CHECK(popular_counts_lookup(&loaded, &root) > 1.99);
 
-    query_counts_free(&saved);
-    query_counts_free(&loaded);
+    popular_counts_free(&saved);
+    popular_counts_free(&loaded);
     remove(path);
 }
 
@@ -413,21 +413,21 @@ static void test_save_leaves_no_temp_file(void) {
     tmp_path(path, sizeof path, "no_temp.txt");
     REQUIRE(FORMAT(tmp, "%s.tmp", path));
 
-    query_counts c = query_counts_create(8);
+    popular_counts c = popular_counts_create(8);
     increment_n(&c, "example.com", 1);
-    REQUIRE(query_counts_save(&c, path));
+    REQUIRE(popular_counts_save(&c, path));
     CHECK(access(path, F_OK) == 0);
     CHECK(access(tmp, F_OK) != 0);
 
-    query_counts_free(&c);
+    popular_counts_free(&c);
     remove(path);
 }
 
 static void test_save_to_missing_directory_fails(void) {
-    query_counts c = query_counts_create(8);
+    popular_counts c = popular_counts_create(8);
     increment_n(&c, "example.com", 1);
-    CHECK(!query_counts_save(&c, "/nonexistent_dir_for_dns_tests/counts.txt"));
-    query_counts_free(&c);
+    CHECK(!popular_counts_save(&c, "/nonexistent_dir_for_dns_tests/counts.txt"));
+    popular_counts_free(&c);
 }
 
 // The first run has no saved counts, which isn't an error
@@ -435,10 +435,10 @@ static void test_load_missing_file_loads_nothing(void) {
     char path[256];
     tmp_path(path, sizeof path, "missing.txt");
 
-    query_counts c = query_counts_create(8);
-    CHECK(query_counts_load(&c, path, HALF_LIFE) == 0);
+    popular_counts c = popular_counts_create(8);
+    CHECK(popular_counts_load(&c, path, HALF_LIFE) == 0);
     CHECK(c.entry_count == 0);
-    query_counts_free(&c);
+    popular_counts_free(&c);
 }
 
 static void test_load_rejects_missing_header(void) {
@@ -446,10 +446,10 @@ static void test_load_rejects_missing_header(void) {
     tmp_path(path, sizeof path, "no_header.txt");
     REQUIRE(write_file(path, "example.com 1 1 5\n"));
 
-    query_counts c = query_counts_create(8);
-    CHECK(query_counts_load(&c, path, HALF_LIFE) == -1);
+    popular_counts c = popular_counts_create(8);
+    CHECK(popular_counts_load(&c, path, HALF_LIFE) == -1);
     CHECK(c.entry_count == 0);
-    query_counts_free(&c);
+    popular_counts_free(&c);
     remove(path);
 }
 
@@ -467,12 +467,12 @@ static void test_load_skips_malformed_lines(void) {
                    (long long)time(NULL)));
     REQUIRE(write_file(path, contents));
 
-    query_counts c = query_counts_create(8);
-    CHECK(query_counts_load(&c, path, HALF_LIFE) == 2);
+    popular_counts c = popular_counts_create(8);
+    CHECK(popular_counts_load(&c, path, HALF_LIFE) == 2);
     CHECK(count_of(&c, "good.com") > 4.99);
     const dns_question aaaa = make_question("also-good.com", DNS_TYPE_AAAA);
-    CHECK(query_counts_lookup(&c, &aaaa) > 1.99);
-    query_counts_free(&c);
+    CHECK(popular_counts_lookup(&c, &aaaa) > 1.99);
+    popular_counts_free(&c);
     remove(path);
 }
 
@@ -483,11 +483,11 @@ static void test_load_decays_by_time_away(void) {
     REQUIRE(FORMAT(contents, "%lld\nexample.com 1 1 8\nfaded.com 1 1 1\n", (long long)(time(NULL) - 2 * (time_t)HALF_LIFE)));
     REQUIRE(write_file(path, contents));
 
-    query_counts c = query_counts_create(8);
-    CHECK(query_counts_load(&c, path, HALF_LIFE) == 1); // faded.com decays to 0.25, the threshold
+    popular_counts c = popular_counts_create(8);
+    CHECK(popular_counts_load(&c, path, HALF_LIFE) == 1); // faded.com decays to 0.25, the threshold
     CHECK(fabs(count_of(&c, "example.com") - 2) < 0.001);
     CHECK(count_of(&c, "faded.com") == 0);
-    query_counts_free(&c);
+    popular_counts_free(&c);
     remove(path);
 }
 
@@ -498,10 +498,10 @@ static void test_load_future_save_time_not_grown(void) {
     REQUIRE(FORMAT(contents, "%lld\nexample.com 1 1 8\n", (long long)(time(NULL) + 3600)));
     REQUIRE(write_file(path, contents));
 
-    query_counts c = query_counts_create(8);
-    CHECK(query_counts_load(&c, path, HALF_LIFE) == 1);
+    popular_counts c = popular_counts_create(8);
+    CHECK(popular_counts_load(&c, path, HALF_LIFE) == 1);
     CHECK(count_of(&c, "example.com") == 8);
-    query_counts_free(&c);
+    popular_counts_free(&c);
     remove(path);
 }
 
@@ -512,12 +512,12 @@ static void test_load_adds_to_existing_counts(void) {
     REQUIRE(FORMAT(contents, "%lld\nexample.com 1 1 5\n", (long long)time(NULL)));
     REQUIRE(write_file(path, contents));
 
-    query_counts c = query_counts_create(8);
+    popular_counts c = popular_counts_create(8);
     increment_n(&c, "example.com", 2);
-    CHECK(query_counts_load(&c, path, HALF_LIFE) == 1);
+    CHECK(popular_counts_load(&c, path, HALF_LIFE) == 1);
     CHECK(count_of(&c, "example.com") > 6.99);
     CHECK(c.entry_count == 1);
-    query_counts_free(&c);
+    popular_counts_free(&c);
     remove(path);
 }
 

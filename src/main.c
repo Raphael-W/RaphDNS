@@ -119,14 +119,14 @@ int main(int argc, char *argv[]) {
     }
 
     // --- LOAD BLOCKLISTS ---
-    list *l = list_create(8);
+    blocklist *l = blocklist_create(8);
     if (!l) {
         printf("Failed to create empty blocklist\n");
         return 1;
     }
 
     for (size_t i = 0; i < cfg.blocklist_count; i++) {
-        if (load_blocklist(cfg.blocklists[i], l) < 0) {
+        if (blocklist_load(cfg.blocklists[i], l) < 0) {
             printf("Failed to load blocklist %s\n", cfg.blocklists[i]);
             return 1;
         }

@@ -44,8 +44,8 @@ static dns_packet heap_cname_reply(void) {
 }
 
 // Adds a client lookup for name to the pending table and returns it
-static query *new_lookup(const char *name, const uint16_t type) {
-    query in = {.question = {.type = type, .class = DNS_CLASS_IN}};
+static pending_query *new_lookup(const char *name, const uint16_t type) {
+    pending_query in = {.question = {.type = type, .class = DNS_CLASS_IN}};
     strncpy(in.question.name, name, sizeof in.question.name - 1);
     return pending_find((uint16_t)pending_add(&in));
 }
@@ -64,7 +64,7 @@ static bool is_root(const char *ip) {
 // STARTING
 static void test_start_queries_a_root(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -95,7 +95,7 @@ static void test_start_queries_a_root(void) {
 // RESPONSES
 static void test_answer_finishes(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -103,7 +103,7 @@ static void test_answer_finishes(void) {
 
     dns_record answer = record("example.com", DNS_TYPE_A, IP_ANSWER, 4);
     dns_packet reply = {.qr = 1, .aa = 1, .an_count = 1, .answers = &answer, .question = q->question};
-    query *qp = q;
+    pending_query *qp = q;
     CHECK(resolver_on_response(&c, &qp, &reply, out, sizeof out, &len, ip) == RESOLVE_DONE);
     CHECK(qp == q);
     pending_remove(q);
@@ -112,14 +112,14 @@ static void test_answer_finishes(void) {
 
 static void test_nxdomain_finishes(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("missing.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("missing.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
     resolver_start(&c, q, out, sizeof out, &len, ip);
 
     dns_packet reply = {.qr = 1, .rcode = DNS_RCODE_NXDOMAIN, .question = q->question};
-    query *qp = q;
+    pending_query *qp = q;
     CHECK(resolver_on_response(&c, &qp, &reply, out, sizeof out, &len, ip) == RESOLVE_DONE);
     pending_remove(q);
     cache_free(&c);
@@ -128,14 +128,14 @@ static void test_nxdomain_finishes(void) {
 // SERVFAIL, REFUSED etc. and truncated replies are retried on the next server
 static void test_error_and_truncation_try_next_server(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
     resolver_start(&c, q, out, sizeof out, &len, ip);
 
     dns_packet servfail = {.qr = 1, .rcode = DNS_RCODE_SERVFAIL};
-    query *qp = q;
+    pending_query *qp = q;
     CHECK(resolver_on_response(&c, &qp, &servfail, out, sizeof out, &len, ip) == RESOLVE_SEND);
     CHECK(q->current == 1);
     CHECK(strcmp(ip, q->servers[1]) == 0);
@@ -150,7 +150,7 @@ static void test_error_and_truncation_try_next_server(void) {
 // A referral with glue sends the next query straight to the glue address
 static void test_referral_with_glue(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -159,7 +159,7 @@ static void test_referral_with_glue(void) {
     dns_record ns = record("example.com", DNS_TYPE_NS, NS1_EXAMPLE_COM, sizeof NS1_EXAMPLE_COM);
     dns_record glue = record("ns1.example.com", DNS_TYPE_A, IP_GLUE, 4);
     dns_packet referral = {.qr = 1, .ns_count = 1, .authority = &ns, .ar_count = 1, .additional = &glue};
-    query *qp = q;
+    pending_query *qp = q;
     CHECK(resolver_on_response(&c, &qp, &referral, out, sizeof out, &len, ip) == RESOLVE_SEND);
     CHECK(qp == q);
     CHECK(strcmp(ip, "192.0.2.1") == 0);
@@ -172,7 +172,7 @@ static void test_referral_with_glue(void) {
 // Glue for a nameserver the referral didn't name is ignored
 static void test_referral_ignores_unrelated_glue(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -181,7 +181,7 @@ static void test_referral_ignores_unrelated_glue(void) {
     dns_record ns = record("example.com", DNS_TYPE_NS, NS1_EXAMPLE_COM, sizeof NS1_EXAMPLE_COM);
     dns_record glue = record("ns9.other.org", DNS_TYPE_A, IP_GLUE, 4);
     dns_packet referral = {.qr = 1, .ns_count = 1, .authority = &ns, .ar_count = 1, .additional = &glue};
-    query *qp = q;
+    pending_query *qp = q;
     resolver_on_response(&c, &qp, &referral, out, sizeof out, &len, ip);
     CHECK(strcmp(ip, "192.0.2.1") != 0);
     CHECK(qp != q); // Had to start a child lookup instead
@@ -194,7 +194,7 @@ static void test_referral_ignores_unrelated_glue(void) {
 // Without glue, a child lookup finds the nameserver's address, then the parent carries on with it
 static void test_referral_without_glue_uses_child(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -202,10 +202,10 @@ static void test_referral_without_glue_uses_child(void) {
 
     dns_record ns = record("example.com", DNS_TYPE_NS, NS1_EXAMPLE_COM, sizeof NS1_EXAMPLE_COM);
     dns_packet referral = {.qr = 1, .ns_count = 1, .authority = &ns};
-    query *qp = q;
+    pending_query *qp = q;
     CHECK(resolver_on_response(&c, &qp, &referral, out, sizeof out, &len, ip) == RESOLVE_SEND);
 
-    query *child = qp;
+    pending_query *child = qp;
     CHECK(child != q);
     CHECK(child->parent == q);
     CHECK(q->waiting);
@@ -228,7 +228,7 @@ static void test_referral_without_glue_uses_child(void) {
 // The query budget is shared, so a child can't reset it
 static void test_child_shares_query_budget(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -237,7 +237,7 @@ static void test_child_shares_query_budget(void) {
 
     dns_record ns = record("example.com", DNS_TYPE_NS, NS1_EXAMPLE_COM, sizeof NS1_EXAMPLE_COM);
     dns_packet referral = {.qr = 1, .ns_count = 1, .authority = &ns};
-    query *qp = q;
+    pending_query *qp = q;
     resolver_on_response(&c, &qp, &referral, out, sizeof out, &len, ip);
     CHECK(qp->queries_left == 4);
 
@@ -252,7 +252,7 @@ static void test_child_shares_query_budget(void) {
 // A child that runs out of servers, with no other nameservers to try, fails the whole lookup
 static void test_failed_child_fails_parent(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -260,11 +260,11 @@ static void test_failed_child_fails_parent(void) {
 
     dns_record ns = record("example.com", DNS_TYPE_NS, NS1_EXAMPLE_COM, sizeof NS1_EXAMPLE_COM);
     dns_packet referral = {.qr = 1, .ns_count = 1, .authority = &ns};
-    query *qp = q;
+    pending_query *qp = q;
     resolver_on_response(&c, &qp, &referral, out, sizeof out, &len, ip);
     const uint16_t child_id = qp->id;
 
-    resolve_step step = RESOLVE_SEND;
+    resolver_step step = RESOLVE_SEND;
     for (int i = 0; i < MAX_SERVERS && step == RESOLVE_SEND; i++) {
         step = resolver_on_timeout(&c, &qp, out, sizeof out, &len, ip);
     }
@@ -278,7 +278,7 @@ static void test_failed_child_fails_parent(void) {
 // TIMEOUTS AND LIMITS
 static void test_timeout_tries_next_server(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -286,7 +286,7 @@ static void test_timeout_tries_next_server(void) {
     char first[INET_ADDRSTRLEN];
     memcpy(first, ip, sizeof first);
 
-    query *qp = q;
+    pending_query *qp = q;
     CHECK(resolver_on_timeout(&c, &qp, out, sizeof out, &len, ip) == RESOLVE_SEND);
     CHECK(strcmp(ip, first) != 0);
     CHECK(is_root(ip));
@@ -296,13 +296,13 @@ static void test_timeout_tries_next_server(void) {
 
 static void test_all_servers_timing_out_fails(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
     resolver_start(&c, q, out, sizeof out, &len, ip);
 
-    query *qp = q;
+    pending_query *qp = q;
     int sends = 0;
     while (resolver_on_timeout(&c, &qp, out, sizeof out, &len, ip) == RESOLVE_SEND) sends++;
     CHECK(sends == MAX_SERVERS - 1); // Every root once, counting the first
@@ -312,14 +312,14 @@ static void test_all_servers_timing_out_fails(void) {
 
 static void test_out_of_queries_fails(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
     resolver_start(&c, q, out, sizeof out, &len, ip);
     q->queries_left = 0;
 
-    query *qp = q;
+    pending_query *qp = q;
     CHECK(resolver_on_timeout(&c, &qp, out, sizeof out, &len, ip) == RESOLVE_FAILED);
     pending_remove(q);
     cache_free(&c);
@@ -329,7 +329,7 @@ static void test_out_of_queries_fails(void) {
 // An answer that's only a CNAME restarts the lookup for its target
 static void test_follows_cname(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -337,7 +337,7 @@ static void test_follows_cname(void) {
 
     dns_record cname = record("www.example.com", DNS_TYPE_CNAME, CDN_EXAMPLE_NET, sizeof CDN_EXAMPLE_NET);
     dns_packet reply = {.qr = 1, .aa = 1, .an_count = 1, .answers = &cname};
-    query *qp = q;
+    pending_query *qp = q;
     CHECK(resolver_on_response(&c, &qp, &reply, out, sizeof out, &len, ip) == RESOLVE_SEND);
     CHECK(strcmp(q->question.name, "cdn.example.net") == 0);
     CHECK(strcmp(q->original.name, "www.example.com") == 0);
@@ -359,11 +359,11 @@ static void test_does_not_follow_cname_when_not_needed(void) {
     int len;
     char ip[INET_ADDRSTRLEN];
 
-    query *q = new_lookup("www.example.com", DNS_TYPE_CNAME);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_CNAME);
     resolver_start(&c, q, out, sizeof out, &len, ip);
     dns_record cname = record("www.example.com", DNS_TYPE_CNAME, CDN_EXAMPLE_NET, sizeof CDN_EXAMPLE_NET);
     dns_packet reply = {.qr = 1, .aa = 1, .an_count = 1, .answers = &cname};
-    query *qp = q;
+    pending_query *qp = q;
     CHECK(resolver_on_response(&c, &qp, &reply, out, sizeof out, &len, ip) == RESOLVE_DONE);
     pending_remove(q);
 
@@ -381,7 +381,7 @@ static void test_does_not_follow_cname_when_not_needed(void) {
 // The client gets the CNAMEs followed, then the final answer, under the name it asked for
 static void test_add_cnames_to_answer(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -389,7 +389,7 @@ static void test_add_cnames_to_answer(void) {
 
     dns_record cname = record("www.example.com", DNS_TYPE_CNAME, CDN_EXAMPLE_NET, sizeof CDN_EXAMPLE_NET);
     dns_packet cname_reply = {.qr = 1, .aa = 1, .an_count = 1, .answers = &cname};
-    query *qp = q;
+    pending_query *qp = q;
     resolver_on_response(&c, &qp, &cname_reply, out, sizeof out, &len, ip);
 
     // resolver_add_cnames replaces the answers array, so the final reply's has to be on the heap
@@ -418,7 +418,7 @@ static void test_add_cnames_to_answer(void) {
 // With no CNAMEs followed, only the question is restored
 static void test_add_cnames_without_cnames(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -436,7 +436,7 @@ static void test_add_cnames_without_cnames(void) {
 // ZONES
 static void test_start_without_cache_uses_root_zone(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -449,7 +449,7 @@ static void test_start_without_cache_uses_root_zone(void) {
 
 static void test_referral_sets_zone(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -458,7 +458,7 @@ static void test_referral_sets_zone(void) {
     dns_record ns = record("example.com", DNS_TYPE_NS, NS1_EXAMPLE_COM, sizeof NS1_EXAMPLE_COM);
     dns_record glue = record("ns1.example.com", DNS_TYPE_A, IP_GLUE, 4);
     dns_packet referral = {.qr = 1, .ns_count = 1, .authority = &ns, .ar_count = 1, .additional = &glue};
-    query *qp = q;
+    pending_query *qp = q;
     resolver_on_response(&c, &qp, &referral, out, sizeof out, &len, ip);
     CHECK(strcmp(q->zone, "example.com") == 0);
     pending_remove(q);
@@ -468,7 +468,7 @@ static void test_referral_sets_zone(void) {
 // A server referring back to its own zone is lame, so the next server is tried instead
 static void test_referral_to_same_zone_rejected(void) {
     cache c = cache_create(8);
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -476,7 +476,7 @@ static void test_referral_to_same_zone_rejected(void) {
 
     dns_record ns = record("", DNS_TYPE_NS, NS1_EXAMPLE_COM, sizeof NS1_EXAMPLE_COM);
     dns_packet referral = {.qr = 1, .ns_count = 1, .authority = &ns};
-    query *qp = q;
+    pending_query *qp = q;
     CHECK(resolver_on_response(&c, &qp, &referral, out, sizeof out, &len, ip) == RESOLVE_SEND);
     CHECK(qp == q);
     CHECK(q->current == 1);
@@ -497,7 +497,7 @@ static void test_referral_outside_zone_rejected(void) {
     cache_records(&c, "ns1.example.com", DNS_TYPE_A, DNS_RCODE_NOERROR, &a1, 1, NULL, 0);
     cache_records(&c, "ns2.example.com", DNS_TYPE_A, DNS_RCODE_NOERROR, &a2, 1, NULL, 0);
 
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -508,7 +508,7 @@ static void test_referral_outside_zone_rejected(void) {
 
     dns_record bad = record("victim.org", DNS_TYPE_NS, NS1_EXAMPLE_COM, sizeof NS1_EXAMPLE_COM);
     dns_packet referral = {.qr = 1, .ns_count = 1, .authority = &bad};
-    query *qp = q;
+    pending_query *qp = q;
     CHECK(resolver_on_response(&c, &qp, &referral, out, sizeof out, &len, ip) == RESOLVE_SEND);
     CHECK(qp == q);
     CHECK(q->current == 1);
@@ -527,7 +527,7 @@ static void test_start_uses_cached_nameservers(void) {
     dns_record a = record("ns1.example.com", DNS_TYPE_A, IP_GLUE, 4);
     cache_records(&c, "ns1.example.com", DNS_TYPE_A, DNS_RCODE_NOERROR, &a, 1, NULL, 0);
 
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -545,7 +545,7 @@ static void test_start_skips_zone_with_unresolvable_in_zone_ns(void) {
     dns_record ns = record("example.com", DNS_TYPE_NS, NS1_EXAMPLE_COM, sizeof NS1_EXAMPLE_COM);
     cache_records(&c, "example.com", DNS_TYPE_NS, DNS_RCODE_NOERROR, &ns, 1, NULL, 0);
 
-    query *q = new_lookup("ns1.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("ns1.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -566,7 +566,7 @@ static void test_start_saves_only_out_of_zone_ns_names(void) {
     dns_record a = record("ns1.example.com", DNS_TYPE_A, IP_GLUE, 4);
     cache_records(&c, "ns1.example.com", DNS_TYPE_A, DNS_RCODE_NOERROR, &a, 1, NULL, 0);
 
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -584,7 +584,7 @@ static void test_cname_target_answered_from_cache(void) {
     dns_record a = record("cdn.example.net", DNS_TYPE_A, IP_ANSWER, 4);
     cache_records(&c, "cdn.example.net", DNS_TYPE_A, DNS_RCODE_NOERROR, &a, 1, NULL, 0);
 
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
@@ -592,7 +592,7 @@ static void test_cname_target_answered_from_cache(void) {
     const int queries_before = q->queries_left;
 
     dns_packet reply = heap_cname_reply();
-    query *qp = q;
+    pending_query *qp = q;
     CHECK(resolver_on_response(&c, &qp, &reply, out, sizeof out, &len, ip) == RESOLVE_DONE);
     CHECK(q->queries_left == queries_before); // Nothing sent
     CHECK(q->cname_count == 1);
@@ -613,14 +613,14 @@ static void test_cname_target_negative_from_cache(void) {
     dns_record soa = record("example.net", DNS_TYPE_SOA, SOA, sizeof SOA);
     cache_records(&c, "cdn.example.net", DNS_TYPE_A, DNS_RCODE_NXDOMAIN, NULL, 0, &soa, 1);
 
-    query *q = new_lookup("www.example.com", DNS_TYPE_A);
+    pending_query *q = new_lookup("www.example.com", DNS_TYPE_A);
     uint8_t out[512];
     int len;
     char ip[INET_ADDRSTRLEN];
     resolver_start(&c, q, out, sizeof out, &len, ip);
 
     dns_packet reply = heap_cname_reply();
-    query *qp = q;
+    pending_query *qp = q;
     CHECK(resolver_on_response(&c, &qp, &reply, out, sizeof out, &len, ip) == RESOLVE_DONE);
     CHECK(reply.rcode == DNS_RCODE_NXDOMAIN);
     CHECK(reply.an_count == 0);

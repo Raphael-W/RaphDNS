@@ -19,7 +19,7 @@
 static const char *const DEFAULT_ALLOWED[] = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"};
 #define DEFAULT_ALLOWED_COUNT (sizeof DEFAULT_ALLOWED / sizeof *DEFAULT_ALLOWED)
 
-static bool parse_subnet(const char *value, subnet *out);
+static bool config_subnet_parse(const char *value, config_subnet *out);
 
 // Fills c with the built-in defaults, which the config file and command line can then override
 // Returns false if they couldn't be allocated
@@ -36,7 +36,7 @@ bool config_init(config *c) {
 
     c->allowed = malloc(DEFAULT_ALLOWED_COUNT * sizeof *c->allowed);
     if (c->allowed) {
-        for (size_t i = 0; i < DEFAULT_ALLOWED_COUNT; i++) parse_subnet(DEFAULT_ALLOWED[i], &c->allowed[c->allowed_count++]);
+        for (size_t i = 0; i < DEFAULT_ALLOWED_COUNT; i++) config_subnet_parse(DEFAULT_ALLOWED[i], &c->allowed[c->allowed_count++]);
     }
     c->allowed_inherited = true;
     return c->interface && c->counts_file && c->blocklists && c->blocklists[0] && c->allowed;
@@ -83,7 +83,7 @@ static int parse_port(const char *port_str) {
 
 // Reads a subnet like 192.168.1.0/24 into out. A bare address is a /32, matching only itself
 // Returns whether value was valid
-static bool parse_subnet(const char *value, subnet *out) {
+static bool config_subnet_parse(const char *value, config_subnet *out) {
     char address[INET_ADDRSTRLEN];
     const char *slash = strchr(value, '/');
     const size_t address_len = slash ? (size_t)(slash - value) : strlen(value);
@@ -154,14 +154,14 @@ static const char *add_blocklist(config *c, const char *value, const char *base_
 
 // Adds an allowed subnet, first clearing any inherited from an earlier layer
 static const char *add_allowed(config *c, const char *value) {
-    subnet s;
-    if (!parse_subnet(value, &s)) return "must be an IPv4 address or subnet, like 192.168.1.0/24";
+    config_subnet s;
+    if (!config_subnet_parse(value, &s)) return "must be an IPv4 address or subnet, like 192.168.1.0/24";
     if (c->allowed_inherited) {
         c->allowed_count = 0;
         c->allowed_inherited = false;
     }
 
-    subnet *grown = realloc(c->allowed, (c->allowed_count + 1) * sizeof *grown);
+    config_subnet *grown = realloc(c->allowed, (c->allowed_count + 1) * sizeof *grown);
     if (!grown) return "out of memory";
     c->allowed = grown;
     c->allowed[c->allowed_count++] = s;
@@ -324,7 +324,7 @@ bool config_check_files(const config *c) {
 }
 
 // Returns whether ip is in subnet s, comparing only the first prefix_len bits
-bool subnet_contains(const subnet s, const struct in_addr ip) {
+bool config_subnet_contains(const config_subnet s, const struct in_addr ip) {
     if (s.prefix_len <= 0) return true; // Shifting by 32 below would be undefined
     const uint32_t mask = htonl(UINT32_MAX << (32 - s.prefix_len));
     return (ip.s_addr & mask) == (s.network.s_addr & mask);
@@ -333,7 +333,7 @@ bool subnet_contains(const subnet s, const struct in_addr ip) {
 // Returns whether a client at ip is allowed to make queries
 bool config_allows(const config *c, const struct in_addr ip) {
     for (size_t i = 0; i < c->allowed_count; i++) {
-        if (subnet_contains(c->allowed[i], ip)) return true;
+        if (config_subnet_contains(c->allowed[i], ip)) return true;
     }
     return false;
 }

@@ -17,10 +17,10 @@ typedef struct {
     uint32_t ttl;
     uint16_t rdlength;
     uint8_t rdata[256];
-} saved_cname;
+} pending_saved_cname;
 
 // A query that has been sent upstream and is waiting for a reply
-typedef struct query {
+typedef struct pending_query {
     uint16_t id;               // ID sent upstream (also picks the slot)
     uint16_t client_id;        // ID the client used, restored before replying
     struct sockaddr_in client; // Where to send the reply
@@ -36,7 +36,7 @@ typedef struct query {
     int server_count;
     int current;
     int queries_left;
-    struct query *parent;
+    struct pending_query *parent;
 
     bool waiting;
     char ns_names[MAX_NS_NAMES][256];
@@ -44,16 +44,16 @@ typedef struct query {
     int ns_current;
     char zone[256];
 
-    saved_cname cnames[MAX_CNAMES];
+    pending_saved_cname cnames[MAX_CNAMES];
     int cname_count;
-} query;
+} pending_query;
 
-int pending_add(const query *q);
-query *pending_find(uint16_t id);
-query *pending_find_client(const struct sockaddr_in *client, const uint16_t client_id);
-query *pending_find_question(const dns_question *question);
-void pending_remove(query *q);
-query *pending_next_expired(time_t now);
+int pending_add(const pending_query *q);
+pending_query *pending_find(uint16_t id);
+pending_query *pending_find_client(const struct sockaddr_in *client, const uint16_t client_id);
+pending_query *pending_find_question(const dns_question *question);
+void pending_remove(pending_query *q);
+pending_query *pending_next_expired(time_t now);
 time_t pending_earliest(void);
 
 #endif // DNS_PENDING_H

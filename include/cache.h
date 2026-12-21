@@ -10,13 +10,13 @@ typedef enum {
     TRUST_AUTHORITY = 1,
     TRUST_ANSWER_NON_AUTHORITATIVE = 2,
     TRUST_ANSWER_AUTHORITATIVE = 3,
-} trust_level;
+} cache_trust_level;
 
 typedef enum {
     KIND_POSITIVE = 0,
     KIND_NXDOMAIN = 1,
     KIND_NO_DATA = 2
-} record_kind;
+} cache_record_kind;
 
 typedef struct {
     uint16_t type;     // A/AAAA/CNAME etc.
@@ -37,8 +37,8 @@ typedef struct cache_entry {
     uint16_t class;
     cache_record *records;
     size_t record_count;
-    trust_level trust;
-    record_kind kind;
+    cache_trust_level trust;
+    cache_record_kind kind;
     bool prefetched;
     struct cache_entry *next;
 } cache_entry;

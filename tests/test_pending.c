@@ -15,11 +15,11 @@ static struct sockaddr_in make_client(const char *ip, const uint16_t port) {
 
 // ADD / FIND / REMOVE
 static void test_add_then_find(void) {
-    const query in = {.client_id = 42, .question = {.name = "example.com", .type = 1, .class = 1}};
+    const pending_query in = {.client_id = 42, .question = {.name = "example.com", .type = 1, .class = 1}};
     const int id = pending_add(&in);
     CHECK(id >= 0);
 
-    query *q = pending_find((uint16_t)id);
+    pending_query *q = pending_find((uint16_t)id);
     CHECK(q != NULL);
     if (q) {
         CHECK(q->id == id);
@@ -32,7 +32,7 @@ static void test_add_then_find(void) {
 
 // An ID that maps to the same slot but isn't the one stored there must miss
 static void test_find_wrong_id_in_same_slot(void) {
-    const query in = {0};
+    const pending_query in = {0};
     const int id = pending_add(&in);
     const uint16_t other = (uint16_t)(id + PENDING_SIZE);
     CHECK(pending_find(other) == NULL);
@@ -40,7 +40,7 @@ static void test_find_wrong_id_in_same_slot(void) {
 }
 
 static void test_full_table_rejects_add(void) {
-    const query in = {0};
+    const pending_query in = {0};
     int ids[PENDING_SIZE];
     bool all_added = true;
     for (int i = 0; i < PENDING_SIZE; i++) {
@@ -60,8 +60,8 @@ static void test_full_table_rejects_add(void) {
 // FIND BY CLIENT
 static void test_find_client(void) {
     const struct sockaddr_in client = make_client("127.0.0.1", 5000);
-    const query in = {.client_id = 7, .client = client};
-    query *q = pending_find((uint16_t)pending_add(&in));
+    const pending_query in = {.client_id = 7, .client = client};
+    pending_query *q = pending_find((uint16_t)pending_add(&in));
 
     CHECK(pending_find_client(&client, 7) == q);
     CHECK(pending_find_client(&client, 8) == NULL);
@@ -76,12 +76,12 @@ static void test_find_client(void) {
 // Child lookups (for a nameserver's address) aren't what the client asked for
 static void test_find_client_ignores_children(void) {
     const struct sockaddr_in client = make_client("127.0.0.1", 5000);
-    query parent_in = {.client_id = 7, .client = client};
-    query *parent = pending_find((uint16_t)pending_add(&parent_in));
+    pending_query parent_in = {.client_id = 7, .client = client};
+    pending_query *parent = pending_find((uint16_t)pending_add(&parent_in));
     pending_remove(parent); // Only the child stays in the table
 
-    const query child_in = {.client_id = 7, .client = client, .parent = parent};
-    query *child = pending_find((uint16_t)pending_add(&child_in));
+    const pending_query child_in = {.client_id = 7, .client = client, .parent = parent};
+    pending_query *child = pending_find((uint16_t)pending_add(&child_in));
     CHECK(pending_find_client(&client, 7) == NULL);
     pending_remove(child);
 }
@@ -95,9 +95,9 @@ static dns_question make_question(const char *name, const uint16_t type) {
 
 // Matches on the name the client asked for, as the name being looked up changes when CNAMEs are followed
 static void test_find_question_matches_original(void) {
-    const query in = {.original = make_question("www.example.com", DNS_TYPE_A),
+    const pending_query in = {.original = make_question("www.example.com", DNS_TYPE_A),
                       .question = make_question("cdn.example.net", DNS_TYPE_A)};
-    query *q = pending_find((uint16_t)pending_add(&in));
+    pending_query *q = pending_find((uint16_t)pending_add(&in));
 
     const dns_question asked = make_question("WWW.example.com", DNS_TYPE_A);
     const dns_question followed = make_question("cdn.example.net", DNS_TYPE_A);
@@ -110,12 +110,12 @@ static void test_find_question_matches_original(void) {
 }
 
 static void test_find_question_ignores_children(void) {
-    query parent_in = {.original = make_question("example.com", DNS_TYPE_A)};
-    query *parent = pending_find((uint16_t)pending_add(&parent_in));
+    pending_query parent_in = {.original = make_question("example.com", DNS_TYPE_A)};
+    pending_query *parent = pending_find((uint16_t)pending_add(&parent_in));
     pending_remove(parent); // Only the child stays in the table
 
-    const query child_in = {.original = make_question("ns1.example.com", DNS_TYPE_A), .parent = parent};
-    query *child = pending_find((uint16_t)pending_add(&child_in));
+    const pending_query child_in = {.original = make_question("ns1.example.com", DNS_TYPE_A), .parent = parent};
+    pending_query *child = pending_find((uint16_t)pending_add(&child_in));
     const dns_question q = make_question("ns1.example.com", DNS_TYPE_A);
     CHECK(pending_find_question(&q) == NULL);
     pending_remove(child);
@@ -123,10 +123,10 @@ static void test_find_question_ignores_children(void) {
 
 // EXPIRY
 static void test_next_expired(void) {
-    const query a_in = {.expires_at = 100};
-    const query waiting_in = {.expires_at = 50, .waiting = true};
-    query *a = pending_find((uint16_t)pending_add(&a_in));
-    query *waiting = pending_find((uint16_t)pending_add(&waiting_in));
+    const pending_query a_in = {.expires_at = 100};
+    const pending_query waiting_in = {.expires_at = 50, .waiting = true};
+    pending_query *a = pending_find((uint16_t)pending_add(&a_in));
+    pending_query *waiting = pending_find((uint16_t)pending_add(&waiting_in));
 
     CHECK(pending_next_expired(99) == NULL);
     CHECK(pending_next_expired(100) == a); // Expires at exactly now
@@ -139,12 +139,12 @@ static void test_next_expired(void) {
 static void test_earliest(void) {
     CHECK(pending_earliest() == 0);
 
-    const query late_in = {.expires_at = 300};
-    const query soon_in = {.expires_at = 100};
-    const query waiting_in = {.expires_at = 10, .waiting = true};
-    query *late = pending_find((uint16_t)pending_add(&late_in));
-    query *soon = pending_find((uint16_t)pending_add(&soon_in));
-    query *waiting = pending_find((uint16_t)pending_add(&waiting_in));
+    const pending_query late_in = {.expires_at = 300};
+    const pending_query soon_in = {.expires_at = 100};
+    const pending_query waiting_in = {.expires_at = 10, .waiting = true};
+    pending_query *late = pending_find((uint16_t)pending_add(&late_in));
+    pending_query *soon = pending_find((uint16_t)pending_add(&soon_in));
+    pending_query *waiting = pending_find((uint16_t)pending_add(&waiting_in));
 
     CHECK(pending_earliest() == 100);
     pending_remove(soon);

@@ -11,7 +11,7 @@
 #include <string.h>
 
 // Returns the slot index (by hashing the name), which is where probing for it starts
-static size_t index_key(const char *name, const list *l) {
+static size_t index_key(const char *name, const blocklist *l) {
     uint64_t h = FNV_OFFSET;
     for (const char *c = name; *c; c++) {
         uint8_t lower = (uint8_t)tolower((unsigned char)*c);
@@ -22,7 +22,7 @@ static size_t index_key(const char *name, const list *l) {
 
 // Adds name to the table using linear probing, growing the table if it's too full
 // Stores the pointer rather than a copy, so name must outlive l. Does nothing if name is already listed
-static void insert_name(char *name, list *l) {
+static void insert_name(char *name, blocklist *l) {
     size_t index = index_key(name, l);
     size_t distance = 0;
     while (l->names[index]) {
@@ -37,12 +37,12 @@ static void insert_name(char *name, list *l) {
     const double load_factor = (double)l->entry_count / (double)l->capacity;
     if (load_factor >= MAX_LOAD_FACTOR) {
         const size_t new_size = l->capacity * 2;
-        list_resize(l, new_size);
+        blocklist_resize(l, new_size);
     }
 }
 
 // Returns true if the table contains exactly this name, ignoring case
-static bool list_contains(const char *name, const list *l) {
+static bool contains_exact(const char *name, const blocklist *l) {
     size_t index = index_key(name, l);
     size_t distance = 0;
     while (l->names[index]) {
@@ -90,8 +90,8 @@ static char *read_file(const char *path, size_t *out_size) {
 }
 
 // Returns an empty blocklist with `size` slots, or NULL if allocation fails
-list *list_create(const size_t size) {
-    list *l = malloc(sizeof *l);
+blocklist *blocklist_create(const size_t size) {
+    blocklist *l = malloc(sizeof *l);
     if (!l) return NULL;
 
     l->names = calloc(size, sizeof *l->names);
@@ -107,7 +107,7 @@ list *list_create(const size_t size) {
 }
 
 // Frees the blocklist, its table and the file contents its names point into
-void list_free(list *l) {
+void blocklist_free(blocklist *l) {
     if (!l) return;
     free(l->names);
     for (size_t i = 0; i < l->buf_count; i++)
@@ -117,16 +117,16 @@ void list_free(list *l) {
 }
 
 // Returns true if name or any of its parent domains is listed
-bool list_blocks(const char *name, const list *l) {
+bool blocklist_contains(const char *name, const blocklist *l) {
     for (const char *p = name; p; p = strchr(p, '.'), p = p ? p + 1 : NULL) {
-        if (list_contains(p, l)) return true;
+        if (contains_exact(p, l)) return true;
     }
     return false;
 }
 
 // Moves every name into a new table with `new_size` slots
 // Leaves the list unchanged if allocation fails
-void list_resize(list *l, const size_t new_size) {
+void blocklist_resize(blocklist *l, const size_t new_size) {
     char **new_names = calloc(new_size, sizeof *new_names);
     if (!new_names) return;
 
@@ -145,7 +145,7 @@ void list_resize(list *l, const size_t new_size) {
 
 // Adds each domain in the file to l, skipping blank lines and # comments
 // l keeps the file's contents, as its names point into them. Returns 0 on success, or -1 on failure
-int load_blocklist(const char *filename, list *l) {
+int blocklist_load(const char *filename, blocklist *l) {
     size_t file_size;
     char *buf = read_file(filename, &file_size);
     if (!buf) {

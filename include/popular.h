@@ -5,38 +5,38 @@
 #include "cache.h"
 #include <time.h>
 
-typedef struct question_entry {
+typedef struct popular_question_entry {
     dns_question question;
     double count; // Count decays over time, so count must be able to store floats
     time_t refetched_expiry;
 
     uint64_t hash;
-    struct question_entry *next;
-} question_entry;
+    struct popular_question_entry *next;
+} popular_question_entry;
 
-typedef struct query_counts {
-    question_entry **buckets;
+typedef struct popular_counts {
+    popular_question_entry **buckets;
     size_t bucket_count;
     size_t entry_count;
-} query_counts;
+} popular_counts;
 
-query_counts query_counts_create(size_t bucket_count);
-void resize_query_counts(query_counts *c, size_t new_count);
-void query_counts_free(query_counts *c);
-void query_counts_increment(query_counts *c, const dns_question *q);
-double query_counts_lookup(query_counts *c, const dns_question *q);
-bool query_counts_save(const query_counts *c, const char *path);
-int query_counts_load(query_counts *c, const char *path, double half_life);
+popular_counts popular_counts_create(size_t bucket_count);
+void popular_counts_resize(popular_counts *c, size_t new_count);
+void popular_counts_free(popular_counts *c);
+void popular_counts_increment(popular_counts *c, const dns_question *q);
+double popular_counts_lookup(popular_counts *c, const dns_question *q);
+bool popular_counts_save(const popular_counts *c, const char *path);
+int popular_counts_load(popular_counts *c, const char *path, double half_life);
 
-typedef struct heap {
-    question_entry **questions;
+typedef struct popular_heap {
+    popular_question_entry **questions;
     size_t entry_count;
     size_t capacity;
-} heap;
+} popular_heap;
 
-heap heap_create(size_t count);
-bool heap_offer(heap *h, question_entry *q);
+popular_heap popular_heap_create(size_t count);
+bool popular_heap_offer(popular_heap *h, popular_question_entry *q);
 
-void popular_refresh(cache *c, query_counts *qc, heap *h, const double decay_factor);
+void popular_refresh(cache *c, popular_counts *qc, popular_heap *h, const double decay_factor);
 
 #endif // DNS_POPULAR_H

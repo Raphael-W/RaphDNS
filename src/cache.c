@@ -183,7 +183,7 @@ static const cache_entry *cache_entry_lookup(cache *c, const dns_question *q) {
 // Takes ownership of the records in r and caches them under q, growing the cache if it's too full
 // soa_name is the SOA's own name for a negative entry, or NULL for a positive one
 // r is freed instead if it can't be cached
-static void cache_entry_insert(cache *c, const dns_question *q, cache_record *r, const size_t record_count, const trust_level trust, const record_kind kind, const bool prefetched, const char *soa_name) {
+static void cache_entry_insert(cache *c, const dns_question *q, cache_record *r, const size_t record_count, const cache_trust_level trust, const cache_record_kind kind, const bool prefetched, const char *soa_name) {
     const uint64_t hash = key_hash(q);
     const uint32_t ttl = records_min_ttl(r, record_count);
 
@@ -322,7 +322,7 @@ static bool record_matches_key(const dns_record *r, const dns_question *q) {
 
 // Groups a section's records into RRsets by name, type and class, and caches each one with the smallest TTL in it
 // Records outside zone are skipped, as are additional records that aren't glue
-static void insert_section(cache *c, const dns_packet *p, const dns_record *r, const size_t count, const trust_level trust, const char *zone, const bool prefetched) {
+static void insert_section(cache *c, const dns_packet *p, const dns_record *r, const size_t count, const cache_trust_level trust, const char *zone, const bool prefetched) {
     if (count == 0) return;
     bool used[count];
     memset(used, 0, sizeof used);
