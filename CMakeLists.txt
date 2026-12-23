@@ -33,7 +33,7 @@ add_executable(raphdns src/main.c)
 target_link_libraries(raphdns PRIVATE dnscore)
 
 enable_testing()
-foreach(name packet cache helpers pending blocklist resolver network local popular config query_log)
+foreach(name packet cache helpers pending blocklist resolver network local popular config query_log chaos stats)
     add_executable(test_${name} tests/test_${name}.c)
     target_link_libraries(test_${name} PRIVATE dnscore)
     add_test(NAME ${name} COMMAND test_${name})
