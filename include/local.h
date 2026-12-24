@@ -24,7 +24,7 @@ typedef enum {
     LOCAL_NOT_FOUND = 0, // not a local name: resolve as normal
     LOCAL_ANSWER = 1,    // reply has answers
     LOCAL_NO_DATA = 2,   // name exists, but has no records of this type
-    LOCAL_NXDOMAIN = 3,  // name is under home.arpa but isn't in the local records
+    LOCAL_NXDOMAIN = 3,  // name is local (home.arpa or a private reverse lookup) but isn't in the local records
 } local_status;
 
 int insert_record(local_records *l, const char *name, uint16_t type, uint16_t rdlength, const uint8_t *rdata);

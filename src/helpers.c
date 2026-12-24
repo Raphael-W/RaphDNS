@@ -6,6 +6,15 @@
 #include <stdio.h>
 #include <time.h>
 #include <unistd.h>
+#include <string.h>
+
+// Compares the end of str with suffix, ignoring case. Returns 0 if str ends with suffix
+int strsuffcasecmp(const char* str, const char *suffix) {
+    size_t suffix_len = strlen(suffix);
+    size_t len = strlen(str);
+    if (len < suffix_len) return -1;
+    return strcasecmp(str + len - suffix_len, suffix);
+}
 
 // Returns the current monotonic time in seconds, for measuring elapsed time (not the time of day)
 time_t now_seconds(void) {

@@ -14,6 +14,7 @@
 #define LOG_DIM "\033[90m"
 #define LOG_RESET "\033[0m"
 
+int strsuffcasecmp(const char* str, const char *suffix);
 time_t now_seconds(void);
 uint64_t now_nanos(void);
 int64_t wall_clock_ms(void);

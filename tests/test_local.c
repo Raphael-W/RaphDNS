@@ -395,6 +395,55 @@ static void test_not_found_outside_home_arpa(void) {
     local_records_free(l);
 }
 
+// Reverse lookups for private addresses with no local record are answered here, not sent upstream
+static void test_nxdomain_for_private_ptr(void) {
+    local_records *l = records_from("192.168.0.20 nas.home.arpa\n");
+    const char *names[] = {
+        "1.0.0.10.in-addr.arpa", "255.255.255.10.in-addr.arpa",
+        "21.0.168.192.in-addr.arpa", "1.0.168.192.IN-ADDR.ARPA",
+        "1.0.16.172.in-addr.arpa", "1.0.31.172.in-addr.arpa", // Both ends of 172.16.0.0/12
+        "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa", // fd00::1
+        "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.D.F.IP6.ARPA",
+        "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.e.f.ip6.arpa", // fe80::1
+        "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.9.e.f.ip6.arpa",
+        "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.a.e.f.ip6.arpa",
+        "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.b.e.f.ip6.arpa",
+    };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        const dns_packet q = query_for(names[i], DNS_TYPE_PTR);
+        dns_packet p;
+        memset(&p, 0, sizeof p);
+        CHECK(local_record_packet(l, &q, &p) == LOCAL_NXDOMAIN);
+        CHECK(p.rcode == DNS_RCODE_NXDOMAIN);
+        CHECK(p.an_count == 0);
+        free_dns_packet(&p);
+    }
+    local_records_free(l);
+}
+
+// Reverse lookups for public addresses, and names that aren't a full address, are left for the resolver
+static void test_not_found_for_other_ptr(void) {
+    local_records *l = records_from("192.168.0.20 nas.home.arpa\n");
+    const char *names[] = {
+        "8.8.8.8.in-addr.arpa",
+        "10.0.0.1.in-addr.arpa", "168.192.0.1.in-addr.arpa", // Only private if read without reversing
+        "1.0.15.172.in-addr.arpa", "1.0.32.172.in-addr.arpa", // Either side of 172.16.0.0/12
+        "1.0.169.192.in-addr.arpa",
+        "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa", // 2001:db8::1
+        "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.c.e.f.ip6.arpa", // fec0::1
+        "", "a", "in-addr.arpa", ".in-addr.arpa", "x.in-addr.arpa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.in-addr.arpa", // Longer than any IPv4 address
+    };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        const dns_packet q = query_for(names[i], DNS_TYPE_PTR);
+        dns_packet p;
+        memset(&p, 0, sizeof p);
+        CHECK(local_record_packet(l, &q, &p) == LOCAL_NOT_FOUND);
+        free_dns_packet(&p);
+    }
+    local_records_free(l);
+}
+
 // Local records outside home.arpa are still answered
 static void test_answers_names_outside_home_arpa(void) {
     local_records *l = records_from("10.0.0.1 printer.lan\n");
@@ -458,6 +507,8 @@ int main(void) {
     RUN(test_no_data);
     RUN(test_nxdomain_under_home_arpa);
     RUN(test_not_found_outside_home_arpa);
+    RUN(test_nxdomain_for_private_ptr);
+    RUN(test_not_found_for_other_ptr);
     RUN(test_answers_names_outside_home_arpa);
     RUN(test_empty_records);
 

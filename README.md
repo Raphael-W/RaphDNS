@@ -117,7 +117,6 @@ Written from scratch in C. Each query is checked against the blocklist, then loc
 - [ ] Implement TCP fallback
 - [ ] Implement IPv6 support
 - [ ] Implement QNAME minimisation, sending each server only as much of the name as it needs (RFC 9156)
-- [ ] PTR records for private IPs shouldn't go upstream and answer with NXDOMAIN if no such name exists (RFC 6303)
 - [ ] Include an SOA record in blocked NXDOMAIN responses, so clients can cache them instead of asking again (RFC 2308)
 
 ### Logging and storage

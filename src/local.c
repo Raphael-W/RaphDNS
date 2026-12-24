@@ -5,17 +5,38 @@
 
 #include "local.h"
 #include "packet.h"
+#include "helpers.h"
 
 #include <arpa/inet.h>
 
-// Returns true if the name is home.arpa or a subdomain of it, ignoring case
+// Returns true if the name should only be answered locally, ignoring case: home.arpa and its subdomains,
+// and reverse lookup names for private IPv4, unique local IPv6 and link-local IPv6 addresses
 static bool is_local_name(const char *name) {
     const size_t len = strlen(name);
     if (len == 9 && strcasecmp(name, "home.arpa") == 0) return true;
-    if (len < 10) return false;
 
-    name += len - 10;
-    if (strcasecmp(name, ".home.arpa") == 0) return true;
+    if (strsuffcasecmp(name, ".home.arpa") == 0) return true;
+
+    size_t suffix_len = strlen(".in-addr.arpa");
+    if (strsuffcasecmp(name, ".in-addr.arpa") == 0 && len - suffix_len < INET_ADDRSTRLEN) { // IPv4 PTR record
+        char reversed_ip[INET_ADDRSTRLEN];
+        reversed_ip[len - suffix_len] = '\0';
+        memcpy(reversed_ip, name, len - suffix_len);
+
+        uint8_t ip[4];
+        int status = inet_pton(AF_INET, reversed_ip, ip);
+        if (status != 1) return false;
+        if ( ip[3] == 10 ||
+            (ip[3] == 192 && ip[2] == 168) ||
+            (ip[3] == 172 && ip[2] >= 16 && ip[2] <= 31)) return true;
+    }
+
+    if (strsuffcasecmp(name, ".d.f.ip6.arpa") == 0) return true;
+    if (strsuffcasecmp(name, ".8.e.f.ip6.arpa") == 0) return true;
+    if (strsuffcasecmp(name, ".9.e.f.ip6.arpa") == 0) return true;
+    if (strsuffcasecmp(name, ".a.e.f.ip6.arpa") == 0) return true;
+    if (strsuffcasecmp(name, ".b.e.f.ip6.arpa") == 0) return true;
+
     return false;
 }
 
