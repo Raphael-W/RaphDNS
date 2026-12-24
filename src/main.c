@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #include "blocklist.h"
 #include "config.h"
@@ -91,6 +92,12 @@ static bool build_config(config *cfg, const int argc, char *argv[]) {
 // Seeds rand(), builds the config, loads local records and blocklists, then runs the server. Returns its exit status
 int main(int argc, char *argv[]) {
     srand(time(NULL)); // Randomise rand() calls
+    if (mkdir("data", 0755) == -1) {
+        if (errno != EEXIST) {
+            fprintf(stderr, "Failed to create data directory: %s\n", strerror(errno));
+            return 1;
+        }
+    }
 
     config cfg;
     if (!config_init(&cfg)) {

@@ -120,9 +120,7 @@ Written from scratch in C. Each query is checked against the blocklist, then loc
 - [ ] Include an SOA record in blocked NXDOMAIN responses, so clients can cache them instead of asking again (RFC 2308)
 
 ### Logging and storage
-- [ ] Store all persistent data (e.g. the popular query counts) in the SQLite database instead of separate files
-  - [ ] Make the database mandatory
-- [ ] Investigate why the `queries.db-shm` and `queries.db-wal` files persist, and whether the database is always closed cleanly
+- [ ] Store all persistent data (e.g. the popular query counts) in the SQLite database instead of separate files - make database mandatory
 - [ ] Consider updating the stats from `log_query` instead of separately in `network.c`
 
 ### CLI
