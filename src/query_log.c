@@ -1,6 +1,7 @@
 #include "query_log.h"
 #include "helpers.h"
 #include "packet.h"
+#include "db.h"
 
 #include <stdio.h>
 #include <netinet/in.h>
@@ -16,30 +17,20 @@ static sqlite3 *db;
 static sqlite3_stmt *insert_stmt;
 static time_t commit_due_time = 0;
 
-// Logs SQLite's most recent error message
-static void log_db_error(void) {
-    if (!db) return;
-    log_message("SQLITE ERROR: ", LOG_RED, "%s", sqlite3_errmsg(db));
-}
-
-// Commits any pending queries, then closes the database
-void close_db(void) {
+// Commits any pending queries, then stops using the database, without closing it. Does nothing if it was never opened
+void query_log_close(void) {
     commit_queries();
 
     sqlite3_finalize(insert_stmt);
     insert_stmt = NULL;
-
-    sqlite3_close(db);
     db = NULL;
 }
 
-// Creates the queries table and its index if they don't exist yet
-// Returns SQLITE_OK on success, otherwise closes the database and returns the error
-static int init_db(void) {
+// Creates the queries table and its index if they don't exist yet, then gets ready to save queries to conn
+// Returns SQLITE_OK on success, otherwise the SQLite error code. Never closes conn, as the caller owns it
+int query_log_init(sqlite3 *conn) {
+    db = conn;
     const char* sql =
-        "PRAGMA journal_mode=WAL;"
-        "PRAGMA synchronous=NORMAL;"
-
         "BEGIN;"
 
         "CREATE TABLE IF NOT EXISTS queries ("
@@ -59,23 +50,9 @@ static int init_db(void) {
     if (exec_status != SQLITE_OK) {
         log_db_error();
         sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
-        close_db();
+        query_log_close();
+        return exec_status;
     }
-    return exec_status;
-}
-
-// Opens (or creates) the query log at filename, ready for queries to be saved
-// Returns SQLITE_OK on success, otherwise the SQLite error code
-int open_db(const char *filename) {
-    int open_status = sqlite3_open(filename, &db);
-    if (open_status != SQLITE_OK) {
-        log_db_error();
-        close_db();
-        return open_status;
-    }
-    sqlite3_busy_timeout(db, 50); // wait up to 50 ms for another connection's lock
-    int init_status = init_db();
-    if (init_status != SQLITE_OK) return init_status;
 
     const char* insert_statement_sql =
         "INSERT INTO queries (timestamp, client, domain, type, outcome, detail, duration_ns)"
@@ -83,7 +60,7 @@ int open_db(const char *filename) {
     int prep_status = sqlite3_prepare_v2(db, insert_statement_sql, -1, &insert_stmt, NULL);
     if (prep_status != SQLITE_OK) {
         log_db_error();
-        close_db();
+        query_log_close();
     }
     return prep_status;
 }

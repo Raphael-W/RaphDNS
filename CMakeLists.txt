@@ -19,7 +19,8 @@ add_library(dnscore STATIC
         src/config.c
         src/query_log.c
         src/chaos.c
-        src/stats.c)
+        src/stats.c
+        src/db.c)
 
 target_include_directories(dnscore PUBLIC include)
 # Newer CMake versions renamed SQLite::SQLite3 to SQLite3::SQLite3

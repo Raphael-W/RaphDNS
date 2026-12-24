@@ -3,9 +3,10 @@
 
 #include "packet.h"
 #include <netinet/in.h>
+#include <sqlite3.h>
 
-void close_db(void);
-int open_db(const char *filename);
+void query_log_close(void);
+int query_log_init(sqlite3 *db);
 void log_query(const char *colour, const char *status, const dns_question *question, const char *detail, const struct sockaddr_in *addr, const uint64_t elapsed, const bool verbose);
 void commit_queries(void);
 time_t query_log_commit_due(void);

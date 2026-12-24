@@ -36,6 +36,20 @@ static int committed_rows(const char *path) {
     return rows;
 }
 
+// Opens the database at path and starts the query log on it, as main does
+static bool open_log(const char *path) {
+    sqlite3 *conn = open_db(path);
+    if (!conn) return false;
+    if (query_log_init(conn) == SQLITE_OK) return true;
+    close_db();
+    return false;
+}
+
+static void close_log(void) {
+    query_log_close();
+    close_db();
+}
+
 static struct sockaddr_in client(void) {
     struct sockaddr_in addr = {.sin_family = AF_INET};
     inet_pton(AF_INET, "192.168.1.5", &addr.sin_addr);
@@ -67,19 +81,18 @@ static void test_format_duration(void) {
 static void test_open_creates_table(void) {
     char path[PATH_MAX];
     REQUIRE(fresh_db_path(&path, "open.db"));
-    REQUIRE(open_db(path) == SQLITE_OK);
+    REQUIRE(open_log(path));
     CHECK(db != NULL && insert_stmt != NULL);
-    close_db();
+    close_log();
     CHECK(db == NULL && insert_stmt == NULL);
     CHECK(committed_rows(path) == 0);
 
-    REQUIRE(open_db(path) == SQLITE_OK); // Opening an existing database keeps working
-    close_db();
+    REQUIRE(open_log(path)); // Opening an existing database keeps working
+    close_log();
 }
 
 static void test_open_invalid_fails(void) {
-    CHECK(open_db("/nonexistent_dir/queries.db") != SQLITE_OK);
-    CHECK(db == NULL);
+    CHECK(open_db("/nonexistent_dir/queries.db") == NULL);
 
     char path[PATH_MAX];
     REQUIRE(fresh_db_path(&path, "not_a_db.db"));
@@ -87,15 +100,28 @@ static void test_open_invalid_fails(void) {
     REQUIRE(f);
     fputs("this is not an SQLite database, just some text that is long enough\n", f);
     fclose(f);
-    CHECK(open_db(path) != SQLITE_OK);
-    CHECK(db == NULL);
+    CHECK(open_db(path) == NULL);
+}
+
+// If the table can't be created, the log is left closed but the connection stays open for its owner to close
+static void test_init_fails(void) {
+    char path[PATH_MAX];
+    REQUIRE(fresh_db_path(&path, "init_fails.db"));
+    sqlite3 *conn = open_db(path);
+    REQUIRE(conn);
+    REQUIRE(sqlite3_exec(conn, "PRAGMA query_only=ON;", NULL, NULL, NULL) == SQLITE_OK);
+    CHECK(query_log_init(conn) != SQLITE_OK);
+    CHECK(db == NULL && insert_stmt == NULL);
+    CHECK(sqlite3_get_autocommit(conn) != 0); // No transaction left open
+    CHECK(sqlite3_exec(conn, "SELECT 1;", NULL, NULL, NULL) == SQLITE_OK);
+    close_db();
 }
 
 // SAVING
 static void test_save_query_values(void) {
     char path[PATH_MAX];
     REQUIRE(fresh_db_path(&path, "values.db"));
-    REQUIRE(open_db(path) == SQLITE_OK);
+    REQUIRE(open_log(path));
 
     const struct sockaddr_in addr = client();
     const dns_question q = {.name = "it's.example.com", .type = DNS_TYPE_AAAA, .class = DNS_CLASS_IN}; // A quote can't break the SQL
@@ -118,14 +144,14 @@ static void test_save_query_values(void) {
     } else CHECK(!"no row saved");
     CHECK(sqlite3_step(stmt) == SQLITE_DONE); // Only the one row
     sqlite3_finalize(stmt);
-    close_db();
+    close_log();
 }
 
 // Rejected and malformed queries have no question, and many outcomes have no detail
 static void test_save_query_nulls(void) {
     char path[PATH_MAX];
     REQUIRE(fresh_db_path(&path, "nulls.db"));
-    REQUIRE(open_db(path) == SQLITE_OK);
+    REQUIRE(open_log(path));
 
     const struct sockaddr_in addr = client();
     log_query(NULL, "Malformed", NULL, NULL, &addr, 42, false);
@@ -140,7 +166,7 @@ static void test_save_query_nulls(void) {
         CHECK(strcmp((const char *)sqlite3_column_text(stmt, 3), "Malformed") == 0);
     } else CHECK(!"no row saved");
     sqlite3_finalize(stmt);
-    close_db();
+    close_log();
 }
 
 // BATCHING
@@ -148,7 +174,7 @@ static void test_save_query_nulls(void) {
 static void test_batch_commits_together(void) {
     char path[PATH_MAX];
     REQUIRE(fresh_db_path(&path, "batch.db"));
-    REQUIRE(open_db(path) == SQLITE_OK);
+    REQUIRE(open_log(path));
     CHECK(query_log_commit_due() == 0); // Nothing to commit yet
 
     const struct sockaddr_in addr = client();
@@ -165,17 +191,17 @@ static void test_batch_commits_together(void) {
     commit_queries();
     CHECK(committed_rows(path) == 2);
     CHECK(query_log_commit_due() == 0);
-    close_db();
+    close_log();
 }
 
 // Closing commits the batch, so the last queries before shutdown aren't lost
 static void test_close_commits(void) {
     char path[PATH_MAX];
     REQUIRE(fresh_db_path(&path, "close.db"));
-    REQUIRE(open_db(path) == SQLITE_OK);
+    REQUIRE(open_log(path));
     const struct sockaddr_in addr = client();
     log_query(NULL, "Blocked", NULL, NULL, &addr, 1, false);
-    close_db();
+    close_log();
     CHECK(committed_rows(path) == 1);
     CHECK(query_log_commit_due() == 0);
 }
@@ -184,7 +210,7 @@ static void test_close_commits(void) {
 static void test_commit_after_rollback(void) {
     char path[PATH_MAX];
     REQUIRE(fresh_db_path(&path, "rollback.db"));
-    REQUIRE(open_db(path) == SQLITE_OK);
+    REQUIRE(open_log(path));
     const struct sockaddr_in addr = client();
     log_query(NULL, "Blocked", NULL, NULL, &addr, 1, false);
     REQUIRE(query_log_commit_due() != 0);
@@ -192,7 +218,7 @@ static void test_commit_after_rollback(void) {
     REQUIRE(sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL) == SQLITE_OK); // Stands in for SQLite's own rollback
     commit_queries();
     CHECK(query_log_commit_due() == 0);
-    close_db();
+    close_log();
     CHECK(committed_rows(path) == 0);
 }
 
@@ -202,7 +228,7 @@ static void test_no_db(void) {
     log_query(NULL, "Blocked", NULL, NULL, &addr, 1, false);
     commit_queries();
     CHECK(query_log_commit_due() == 0);
-    close_db();
+    close_log();
 }
 
 int main(void) {
@@ -215,6 +241,7 @@ int main(void) {
 
     RUN(test_open_creates_table);
     RUN(test_open_invalid_fails);
+    RUN(test_init_fails);
 
     RUN(test_save_query_values);
     RUN(test_save_query_nulls);
@@ -224,7 +251,7 @@ int main(void) {
     RUN(test_commit_after_rollback);
     RUN(test_no_db);
 
-    const char *names[] = {"open.db", "not_a_db.db", "values.db", "nulls.db", "batch.db", "close.db", "rollback.db"};
+    const char *names[] = {"open.db", "not_a_db.db", "init_fails.db", "values.db", "nulls.db", "batch.db", "close.db", "rollback.db"};
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
         char path[PATH_MAX];
         fresh_db_path(&path, names[i]);

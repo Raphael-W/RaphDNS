@@ -1,6 +1,7 @@
 // add_txt_answer_record is static, so this includes the source to get access to it.
 // dnscore's copy of chaos.o is never linked in, as nothing here needs a symbol from it
 #include "../src/chaos.c"
+#include "db.h"
 #include "harness.h"
 
 #include <arpa/inet.h>
@@ -195,7 +196,9 @@ static void test_all_stats_without_log(void) {
 static void test_all_stats_empty_log(void) {
     char path[PATH_MAX];
     REQUIRE(FORMAT(path, "%s/%s", tmp_dir, "empty.db"));
-    REQUIRE(open_db(path) == 0);
+    sqlite3 *conn = open_db(path);
+    REQUIRE(conn);
+    REQUIRE(query_log_init(conn) == SQLITE_OK);
 
     dns_packet query = chaos_query("all.stats.server", DNS_TYPE_TXT);
     dns_packet reply = {0};
@@ -208,6 +211,7 @@ static void test_all_stats_empty_log(void) {
     CHECK(answer_is(&reply, 5, "Prefetched: 0 (0.0% of cached)"));
     CHECK(answer_is(&reply, 8, "Avg cached response: 0.00ms"));
     free_dns_packet(&reply);
+    query_log_close();
     close_db();
     remove_db(path);
 }
@@ -215,7 +219,9 @@ static void test_all_stats_empty_log(void) {
 static void test_all_stats(void) {
     char path[PATH_MAX];
     REQUIRE(FORMAT(path, "%s/%s", tmp_dir, "all.db"));
-    REQUIRE(open_db(path) == 0);
+    sqlite3 *conn = open_db(path);
+    REQUIRE(conn);
+    REQUIRE(query_log_init(conn) == SQLITE_OK);
 
     struct sockaddr_in addr = {.sin_family = AF_INET};
     inet_pton(AF_INET, "192.168.1.5", &addr.sin_addr);
@@ -244,6 +250,7 @@ static void test_all_stats(void) {
     CHECK(answer_is(&reply, 8, "Avg cached response: 2.00ms"));
     CHECK(answer_is(&reply, 9, "Avg resolved response: 40.00ms"));
     free_dns_packet(&reply);
+    query_log_close();
     close_db();
     remove_db(path);
 }

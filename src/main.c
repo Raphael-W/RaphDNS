@@ -13,6 +13,7 @@
 #include "local.h"
 #include "network.h"
 #include "query_log.h"
+#include "db.h"
 
 #define USAGE "usage: %s [-v] [-a subnet]... [-p port] [-b address] [-l local_records_file] [-c query_counts_file] [-q query_log_db] [-d blocklist_file]... [-f config_file]\n"
 
@@ -140,15 +141,25 @@ int main(int argc, char *argv[]) {
     }
 
     // --- OPEN QUERY LOG ---
-    if (cfg.query_log && open_db(cfg.query_log) != SQLITE_OK) {
-        printf("Failed to open query log %s\n", cfg.query_log);
-        return 1;
+    sqlite3 *conn = NULL;
+    if (cfg.query_log) {
+        conn = open_db(cfg.query_log);
+        if (!conn) {
+            printf("Failed to open query log %s\n", cfg.query_log);
+            return 1;
+        }
+        if (query_log_init(conn) != SQLITE_OK) {
+            close_db();
+            return 1;
+        }
     }
 
     // --- BEGIN LISTENING ---
     const int status = network_listen(&cfg, l, r);
 
-    close_db(); // Does nothing if it was never opened
+    // Both do nothing if the database was never opened
+    query_log_close();
+    close_db();
     config_free(&cfg);
     return status;
 }
