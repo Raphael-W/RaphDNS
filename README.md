@@ -111,7 +111,6 @@ Written from scratch in C. Each query is checked against the blocklist, then loc
 
 ### Security
 - [ ] Randomise the source port of each upstream query, adding up to 16 bits of entropy against Kaminsky-style cache poisoning
-- [ ] Perform 0x20 case randomisation on upstream queries
 - [ ] Implement DNSSEC validation
 
 ### Protocol
