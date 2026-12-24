@@ -2,6 +2,7 @@
 #include "harness.h"
 
 #include <string.h>
+#include <strings.h>
 
 // The resolver never touches the network: it writes the next query into a buffer and says where to send it,
 // so each test plays the part of the nameservers by feeding it replies
@@ -80,7 +81,8 @@ static void test_start_queries_a_root(void) {
     CHECK(sent.id == q->id);
     CHECK(sent.qr == 0);
     CHECK(sent.rd == 0); // Iterative, so recursion isn't requested
-    CHECK(strcmp(sent.question.name, "example.com") == 0);
+    CHECK(strcasecmp(sent.question.name, "example.com") == 0); // Sent in a random case
+    CHECK(strcmp(sent.question.name, q->question.name) == 0); // Replies are compared with this, so it has to match exactly
     CHECK(sent.question.type == DNS_TYPE_A);
     CHECK(sent.ar_count == 1);
     if (sent.ar_count == 1) {
@@ -209,7 +211,7 @@ static void test_referral_without_glue_uses_child(void) {
     CHECK(child != q);
     CHECK(child->parent == q);
     CHECK(q->waiting);
-    CHECK(strcmp(child->question.name, "ns1.example.com") == 0);
+    CHECK(strcasecmp(child->question.name, "ns1.example.com") == 0);
     CHECK(child->question.type == DNS_TYPE_A);
     CHECK(is_root(ip));
 
@@ -339,14 +341,14 @@ static void test_follows_cname(void) {
     dns_packet reply = {.qr = 1, .aa = 1, .an_count = 1, .answers = &cname};
     pending_query *qp = q;
     CHECK(resolver_on_response(&c, &qp, &reply, out, sizeof out, &len, ip) == RESOLVE_SEND);
-    CHECK(strcmp(q->question.name, "cdn.example.net") == 0);
+    CHECK(strcasecmp(q->question.name, "cdn.example.net") == 0);
     CHECK(strcmp(q->original.name, "www.example.com") == 0);
     CHECK(q->cname_count == 1);
     CHECK(is_root(ip)); // Starts again from the root
 
     dns_packet sent;
     CHECK(parse_dns_packet(out, len, &sent) == len);
-    CHECK(strcmp(sent.question.name, "cdn.example.net") == 0);
+    CHECK(strcasecmp(sent.question.name, "cdn.example.net") == 0);
     free_dns_packet(&sent);
     pending_remove(q);
     cache_free(&c);

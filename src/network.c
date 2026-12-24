@@ -228,7 +228,7 @@ static bool start_background_refresh(cache *c, const int sock_up, dns_question *
     pending_query q = {.question = *question, .original = *question, .start_time = now_nanos(), .background_refresh = true};
     int id = pending_add(&q);
     if (id < 0) return false;
-    
+
     pending_query *pq = pending_find(id);
     uint8_t out[512];
     int out_len;
@@ -440,6 +440,12 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, blockli
             strcasecmp(reply.question.name, q->question.name) != 0 ||
             reply.question.type != q->question.type ||
             reply.question.class != q->question.class) {
+            free_dns_packet(&reply);
+            continue;
+        }
+
+        if (strcmp(reply.question.name, q->question.name) != 0) { // Cases don't match
+            log_message("WARNING: ", LOG_YELLOW, "Case mismatch from %s: sent %s, got %s", q->servers[q->current], q->question.name, reply.question.name);
             free_dns_packet(&reply);
             continue;
         }

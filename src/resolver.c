@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 #include "cache.h"
 #include "helpers.h"
@@ -40,6 +41,14 @@ static void shuffle_rows(void *rows, const int count, const size_t row_size) {
         memcpy(tmp, base + i * row_size, row_size);
         memcpy(base + i * row_size, base + j * row_size, row_size);
         memcpy(base + j * row_size, tmp, row_size);
+    }
+}
+
+static void randomise_case(char* name) {
+    size_t len = strlen(name);
+    for (size_t i = 0; i < len; i++) {
+        name[i] = tolower((unsigned char)name[i]);
+        if (arc4random() & 1) name[i] = toupper((unsigned char)name[i]);
     }
 }
 
@@ -89,6 +98,7 @@ static resolver_step next_query(pending_query *q, uint8_t *out, const size_t out
     q->queries_left--;
 
     dns_record opt = {.type = DNS_TYPE_OPT, .class = EDNS_UDP_SIZE}; // For OPT, class holds the UDP size
+    randomise_case(q->question.name);
     const dns_packet request = {.id = q->id, .opcode = DNS_OPCODE_QUERY, .qd_count = 1, .ar_count = 1, .question = q->question, .additional = &opt};
     *out_len = create_dns_packet(out, out_size, &request);
     if (*out_len < 0) return RESOLVE_FAILED;
