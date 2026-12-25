@@ -42,11 +42,11 @@ static void request_stop(int sig) {
     stop_requested = 1;
 }
 
-// Saves the popular query counts to path and the database, logging if it fails
+// Saves the popular query counts to the database, logging if it fails
 // Commits any pending queries first, as saving the counts needs its own transaction
-static void save_query_counts(const popular_counts *qc, const char *path) {
+static void save_query_counts(const popular_counts *qc) {
     commit_queries();
-    if (!popular_counts_save(qc, path)) log_message("WARNING: ", LOG_YELLOW, "Couldn't save query counts to %s", path);
+    if (!popular_counts_save(qc)) log_message("WARNING: ", LOG_YELLOW, "Couldn't save query counts");
 }
 
 // Writes an error response to the query into out, with the given rcode
@@ -540,7 +540,6 @@ static time_t popular_refetch_expiring(popular_heap *h, cache *c, int sock_up) {
 int network_listen(const config *cfg, blocklist *bl, local_records *l_records) {
     verbose = cfg->verbose;
     set_start_time();
-    const char *counts_path = cfg->counts_file;
 
     cache c = cache_create(8);
     if (c.bucket_count == 0) {
@@ -554,8 +553,8 @@ int network_listen(const config *cfg, blocklist *bl, local_records *l_records) {
         return 1;
     }
 
-    const int loaded = popular_counts_load(&qc, counts_path, POPULAR_HALF_LIFE);
-    if (loaded < 0) log_message("WARNING: ", LOG_YELLOW, "Couldn't read query counts from %s", counts_path);
+    const int loaded = popular_counts_load(&qc, POPULAR_HALF_LIFE);
+    if (loaded < 0) log_message("WARNING: ", LOG_YELLOW, "Couldn't load query counts");
 
     popular_heap h = popular_heap_create(POPULAR_CAPACITY);
     if (h.capacity == 0) {
@@ -606,7 +605,7 @@ int network_listen(const config *cfg, blocklist *bl, local_records *l_records) {
             popular_refresh(&c, &qc, &h, DECAY_FACTOR);
             last_popular_refresh = now_seconds();
             popular_rescan = true;
-            save_query_counts(&qc, counts_path);
+            save_query_counts(&qc);
         }
 
         if (popular_rescan || (popular_earliest_expiry && now_seconds() >= popular_earliest_expiry)) {
@@ -621,7 +620,7 @@ int network_listen(const config *cfg, blocklist *bl, local_records *l_records) {
         expire_pending(&c, sock, sock_up, now_seconds());
     }
 
-    save_query_counts(&qc, counts_path);
+    save_query_counts(&qc);
     close(sock);
     close(sock_up);
     free(h.questions);

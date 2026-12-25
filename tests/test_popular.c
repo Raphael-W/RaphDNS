@@ -69,19 +69,21 @@ static bool entries_in_correct_buckets(const popular_counts *c) {
     return true;
 }
 
-// Temporary directory holding the files written by the save and load tests
-static char tmp_dir[] = "/tmp/dns_test_popular_XXXXXX";
+static sqlite3 *conn; // Where counts are saved. Kept in memory, so there's nothing to clean up
 
-// Writes path into out, inside the temporary directory
-static void tmp_path(char *out, const size_t size, const char *name) {
-    snprintf(out, size, "%s/%s", tmp_dir, name);
+static bool run_sql(const char *sql) {
+    return sqlite3_exec(conn, sql, NULL, NULL, NULL) == SQLITE_OK;
 }
 
-static bool write_file(const char *path, const char *contents) {
-    FILE *f = fopen(path, "w");
-    if (!f) return false;
-    fputs(contents, f);
-    return fclose(f) == 0;
+static bool clear_saved(void) {
+    return run_sql("DELETE FROM popular;");
+}
+
+// Adds a count for name A straight to the database, as if it was saved at saved_at
+static bool save_row(const char *name, const double count, const time_t saved_at) {
+    char sql[256];
+    return FORMAT(sql, "INSERT INTO popular VALUES ('%s', %d, %d, %f, %lld);", name, DNS_TYPE_A, DNS_CLASS_IN, count, (long long)saved_at)
+        && run_sql(sql);
 }
 
 // QUERY COUNTS
@@ -357,9 +359,6 @@ static void test_refresh_skips_uncached(void) {
 
 // SAVE AND LOAD
 static void test_save_then_load_round_trips(void) {
-    char path[256];
-    tmp_path(path, sizeof path, "round_trip.txt");
-
     popular_counts saved = popular_counts_create(8);
     increment_n(&saved, "example.com", 3);
     increment_n(&saved, "www.example.org", 1);
@@ -372,10 +371,10 @@ static void test_save_then_load_round_trips(void) {
     popular_refresh(&cc, &saved, &h, 0.2);
     free(h.questions);
     cache_free(&cc);
-    REQUIRE(popular_counts_save(&saved, path));
+    REQUIRE(popular_counts_save(&saved));
 
     popular_counts loaded = popular_counts_create(8);
-    CHECK(popular_counts_load(&loaded, path, HALF_LIFE) == 1); // Only example.com A stays above the threshold
+    CHECK(popular_counts_load(&loaded, HALF_LIFE) == 1); // Only example.com A stays above the threshold
     CHECK(loaded.entry_count == 1);
 
     // Saved and loaded within the same second or two, so barely any decay
@@ -385,151 +384,121 @@ static void test_save_then_load_round_trips(void) {
 
     popular_counts_free(&saved);
     popular_counts_free(&loaded);
-    remove(path);
 }
 
-// The root is stored as an empty name, so it's written as "." to keep the line format
+// The root is stored as an empty name
 static void test_root_name_round_trips(void) {
-    char path[256];
-    tmp_path(path, sizeof path, "root.txt");
-
     popular_counts saved = popular_counts_create(8);
     const dns_question root = make_question("", DNS_TYPE_NS);
     popular_counts_increment(&saved, &root);
     popular_counts_increment(&saved, &root);
-    REQUIRE(popular_counts_save(&saved, path));
+    REQUIRE(popular_counts_save(&saved));
 
     popular_counts loaded = popular_counts_create(8);
-    CHECK(popular_counts_load(&loaded, path, HALF_LIFE) == 1);
+    CHECK(popular_counts_load(&loaded, HALF_LIFE) == 1);
     CHECK(popular_counts_lookup(&loaded, &root) > 1.99);
 
     popular_counts_free(&saved);
     popular_counts_free(&loaded);
-    remove(path);
 }
 
-// Saving goes through a temporary file, which is renamed over the real one
-static void test_save_leaves_no_temp_file(void) {
-    char path[256], tmp[300];
-    tmp_path(path, sizeof path, "no_temp.txt");
-    REQUIRE(FORMAT(tmp, "%s.tmp", path));
+// Enough entries that some share a bucket, so the insert has to be reset between them
+static void test_save_many_entries(void) {
+    popular_counts saved = popular_counts_create(8);
+    char name[32];
+    for (int i = 0; i < 100; i++) {
+        snprintf(name, sizeof name, "site%d.com", i);
+        increment_n(&saved, name, i + 1);
+    }
+    REQUIRE(popular_counts_save(&saved));
 
-    popular_counts c = popular_counts_create(8);
-    increment_n(&c, "example.com", 1);
-    REQUIRE(popular_counts_save(&c, path));
-    CHECK(access(path, F_OK) == 0);
-    CHECK(access(tmp, F_OK) != 0);
-
-    popular_counts_free(&c);
-    remove(path);
+    popular_counts loaded = popular_counts_create(8);
+    CHECK(popular_counts_load(&loaded, HALF_LIFE) == 100);
+    CHECK(count_of(&loaded, "site0.com") > 0.99);
+    CHECK(count_of(&loaded, "site99.com") > 99.9);
+    popular_counts_free(&saved);
+    popular_counts_free(&loaded);
 }
 
-static void test_save_to_missing_directory_fails(void) {
+// Names no longer in the table mustn't be left behind in the database
+static void test_save_replaces_old_counts(void) {
+    REQUIRE(clear_saved() && save_row("old.com", 5, time(NULL)));
     popular_counts c = popular_counts_create(8);
-    increment_n(&c, "example.com", 1);
-    CHECK(!popular_counts_save(&c, "/nonexistent_dir_for_dns_tests/counts.txt"));
+    increment_n(&c, "new.com", 2);
+    REQUIRE(popular_counts_save(&c));
+
+    popular_counts loaded = popular_counts_create(8);
+    CHECK(popular_counts_load(&loaded, HALF_LIFE) == 1);
+    CHECK(count_of(&loaded, "old.com") == 0);
+    CHECK(count_of(&loaded, "new.com") > 1.99);
     popular_counts_free(&c);
+    popular_counts_free(&loaded);
+}
+
+// If an insert fails, the old counts are kept and the next save still works
+static void test_failed_save_keeps_old_counts(void) {
+    REQUIRE(clear_saved() && save_row("old.com", 5, time(NULL)));
+    REQUIRE(run_sql("CREATE TRIGGER fail BEFORE INSERT ON popular BEGIN SELECT RAISE(ABORT, 'test failure'); END;"));
+    popular_counts c = popular_counts_create(8);
+    increment_n(&c, "new.com", 2);
+    CHECK(!popular_counts_save(&c));
+    CHECK(sqlite3_get_autocommit(conn) != 0); // No transaction left open
+
+    popular_counts loaded = popular_counts_create(8);
+    CHECK(popular_counts_load(&loaded, HALF_LIFE) == 1);
+    CHECK(count_of(&loaded, "old.com") > 4.99);
+
+    REQUIRE(run_sql("DROP TRIGGER fail;"));
+    CHECK(popular_counts_save(&c));
+    popular_counts_free(&c);
+    popular_counts_free(&loaded);
 }
 
 // The first run has no saved counts, which isn't an error
-static void test_load_missing_file_loads_nothing(void) {
-    char path[256];
-    tmp_path(path, sizeof path, "missing.txt");
-
+static void test_load_empty_loads_nothing(void) {
+    REQUIRE(clear_saved());
     popular_counts c = popular_counts_create(8);
-    CHECK(popular_counts_load(&c, path, HALF_LIFE) == 0);
+    CHECK(popular_counts_load(&c, HALF_LIFE) == 0);
     CHECK(c.entry_count == 0);
     popular_counts_free(&c);
-}
-
-static void test_load_rejects_missing_header(void) {
-    char path[256];
-    tmp_path(path, sizeof path, "no_header.txt");
-    REQUIRE(write_file(path, "example.com 1 1 5\n"));
-
-    popular_counts c = popular_counts_create(8);
-    CHECK(popular_counts_load(&c, path, HALF_LIFE) == -1);
-    CHECK(c.entry_count == 0);
-    popular_counts_free(&c);
-    remove(path);
-}
-
-static void test_load_skips_malformed_lines(void) {
-    char path[256], contents[256];
-    tmp_path(path, sizeof path, "malformed.txt");
-    REQUIRE(FORMAT(contents,
-                   "%lld\n"
-                   "good.com 1 1 5\n"
-                   "missing-count.com 1 1\n"
-                   "not-a-number.com 1 1 lots\n"
-                   "\n"
-                   "big-type.com 70000 1 5\n"
-                   "also-good.com 28 1 2\n",
-                   (long long)time(NULL)));
-    REQUIRE(write_file(path, contents));
-
-    popular_counts c = popular_counts_create(8);
-    CHECK(popular_counts_load(&c, path, HALF_LIFE) == 2);
-    CHECK(count_of(&c, "good.com") > 4.99);
-    const dns_question aaaa = make_question("also-good.com", DNS_TYPE_AAAA);
-    CHECK(popular_counts_lookup(&c, &aaaa) > 1.99);
-    popular_counts_free(&c);
-    remove(path);
 }
 
 // Counts lose half their value for every half-life the server was stopped
 static void test_load_decays_by_time_away(void) {
-    char path[256], contents[256];
-    tmp_path(path, sizeof path, "decay.txt");
-    REQUIRE(FORMAT(contents, "%lld\nexample.com 1 1 8\nfaded.com 1 1 1\n", (long long)(time(NULL) - 2 * (time_t)HALF_LIFE)));
-    REQUIRE(write_file(path, contents));
+    const time_t saved_at = time(NULL) - 2 * (time_t)HALF_LIFE;
+    REQUIRE(clear_saved() && save_row("example.com", 8, saved_at) && save_row("faded.com", 1, saved_at));
 
     popular_counts c = popular_counts_create(8);
-    CHECK(popular_counts_load(&c, path, HALF_LIFE) == 1); // faded.com decays to 0.25, the threshold
+    CHECK(popular_counts_load(&c, HALF_LIFE) == 1); // faded.com decays to 0.25, the threshold
     CHECK(fabs(count_of(&c, "example.com") - 2) < 0.001);
     CHECK(count_of(&c, "faded.com") == 0);
     popular_counts_free(&c);
-    remove(path);
 }
 
 // A save time in the future (the clock went backwards) mustn't grow the counts
 static void test_load_future_save_time_not_grown(void) {
-    char path[256], contents[256];
-    tmp_path(path, sizeof path, "future.txt");
-    REQUIRE(FORMAT(contents, "%lld\nexample.com 1 1 8\n", (long long)(time(NULL) + 3600)));
-    REQUIRE(write_file(path, contents));
+    REQUIRE(clear_saved() && save_row("example.com", 8, time(NULL) + 3600));
 
     popular_counts c = popular_counts_create(8);
-    CHECK(popular_counts_load(&c, path, HALF_LIFE) == 1);
+    CHECK(popular_counts_load(&c, HALF_LIFE) == 1);
     CHECK(count_of(&c, "example.com") == 8);
     popular_counts_free(&c);
-    remove(path);
 }
 
 // Loading adds to counts already in the table, rather than replacing them
 static void test_load_adds_to_existing_counts(void) {
-    char path[256], contents[256];
-    tmp_path(path, sizeof path, "adds.txt");
-    REQUIRE(FORMAT(contents, "%lld\nexample.com 1 1 5\n", (long long)time(NULL)));
-    REQUIRE(write_file(path, contents));
+    REQUIRE(clear_saved() && save_row("example.com", 5, time(NULL)));
 
     popular_counts c = popular_counts_create(8);
     increment_n(&c, "example.com", 2);
-    CHECK(popular_counts_load(&c, path, HALF_LIFE) == 1);
+    CHECK(popular_counts_load(&c, HALF_LIFE) == 1);
     CHECK(count_of(&c, "example.com") > 6.99);
     CHECK(c.entry_count == 1);
     popular_counts_free(&c);
-    remove(path);
 }
 
 int main(void) {
-    if (!mkdtemp(tmp_dir)) {
-        perror("mkdtemp");
-        return 1;
-    }
-
-    // Saving writes to the database as well as the file. Kept in memory, so there's nothing to clean up
-    sqlite3 *conn = open_db(":memory:");
+    conn = open_db(":memory:");
     if (!conn || popular_init(conn) != SQLITE_OK) return 1;
 
     RUN(test_create_query_counts);
@@ -555,18 +524,16 @@ int main(void) {
 
     RUN(test_save_then_load_round_trips);
     RUN(test_root_name_round_trips);
-    RUN(test_save_leaves_no_temp_file);
-    RUN(test_save_to_missing_directory_fails);
-    RUN(test_load_missing_file_loads_nothing);
-    RUN(test_load_rejects_missing_header);
-    RUN(test_load_skips_malformed_lines);
+    RUN(test_save_many_entries);
+    RUN(test_save_replaces_old_counts);
+    RUN(test_failed_save_keeps_old_counts);
+    RUN(test_load_empty_loads_nothing);
     RUN(test_load_decays_by_time_away);
     RUN(test_load_future_save_time_not_grown);
     RUN(test_load_adds_to_existing_counts);
 
     popular_close();
     close_db();
-    rmdir(tmp_dir);
     printf("\n%d/%d checks passed\n", checks - failures, checks);
     return failures ? 1 : 0;
 }

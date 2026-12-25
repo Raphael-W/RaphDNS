@@ -18,7 +18,6 @@ typedef struct {
     int port;               // Port to listen on
     char *interface;        // IPv4 address to bind to
     char *local_records;    // Hosts-style file of local records, or NULL for none
-    char *counts_file;      // File the popular query counts are saved to
     char *database;         // SQLite database everything persistent is saved to
     bool query_log;         // Save every query to the database
     char **blocklists;      // Blocklist files, one domain per line

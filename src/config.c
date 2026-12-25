@@ -26,7 +26,6 @@ static bool config_subnet_parse(const char *value, config_subnet *out);
 bool config_init(config *c) {
     *c = (config){.port = DEFAULT_PORT};
     c->interface = strdup(DEFAULT_INTERFACE);
-    c->counts_file = strdup(DEFAULT_COUNTS_FILE);
     c->database = strdup(DEFAULT_DATABASE);
     c->blocklists = malloc(sizeof *c->blocklists);
     if (c->blocklists) {
@@ -40,7 +39,7 @@ bool config_init(config *c) {
         for (size_t i = 0; i < DEFAULT_ALLOWED_COUNT; i++) config_subnet_parse(DEFAULT_ALLOWED[i], &c->allowed[c->allowed_count++]);
     }
     c->allowed_inherited = true;
-    return c->interface && c->counts_file && c->database && c->blocklists && c->blocklists[0] && c->allowed;
+    return c->interface && c->database && c->blocklists && c->blocklists[0] && c->allowed;
 }
 
 // Frees every blocklist path, leaving c with none
@@ -55,7 +54,6 @@ static void free_blocklists(config *c) {
 void config_free(config *c) {
     free(c->interface);
     free(c->local_records);
-    free(c->counts_file);
     free(c->database);
     free_blocklists(c);
     free(c->allowed);
@@ -205,7 +203,6 @@ const char *config_set(config *c, const char *key, const char *value, const char
     }
 
     if (strcmp(key, "local-records") == 0) return set_path(&c->local_records, value, base_dir);
-    if (strcmp(key, "counts-file") == 0) return set_path(&c->counts_file, value, base_dir);
     if (strcmp(key, "database") == 0) return set_path(&c->database, value, base_dir);
     if (strcmp(key, "blocklist") == 0) return add_blocklist(c, value, base_dir);
     if (strcmp(key, "allow") == 0) return add_allowed(c, value);
@@ -284,17 +281,17 @@ const char *check_readable(const char *path) {
 }
 
 // Returns NULL if path can be written, and read back if it already exists, or why not
-// Writing goes through path.tmp, renamed over path, so the directory must be writable rather than the file
+// The directory must be writable too, as SQLite keeps its -wal and -shm files beside the database
 const char *check_writable(const char *path) {
     if (*path == '\0') return "path is empty";
 
     char dir[PATH_MAX];
-    if (strlen(path) + strlen(".tmp") >= sizeof dir) return "path is too long";
+    if (strlen(path) + strlen("-wal") >= sizeof dir) return "path is too long";
     strcpy(dir, path); // dirname may modify its argument, so it gets a copy
 
     if (access(dirname(dir), W_OK | X_OK) != 0) return strerror(errno);
 
-    // A missing file is fine, as it's created at the first save
+    // A missing file is fine, as it's created when it's opened
     if (access(path, F_OK) == 0 && access(path, R_OK) != 0) return strerror(errno);
     return NULL;
 }
@@ -307,10 +304,6 @@ bool config_check_files(const config *c) {
 
     if (c->local_records && (error = check_readable(c->local_records))) {
         fprintf(stderr, "Invalid local records file %s: %s\n", c->local_records, error);
-        ok = false;
-    }
-    if ((error = check_writable(c->counts_file))) {
-        fprintf(stderr, "Invalid query counts file %s: %s\n", c->counts_file, error);
         ok = false;
     }
     error = check_writable(c->database);

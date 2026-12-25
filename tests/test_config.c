@@ -46,7 +46,6 @@ static void test_defaults(void) {
     CHECK(c.local_records == NULL);
     CHECK(!c.query_log);
     CHECK(strcmp(c.database, DEFAULT_DATABASE) == 0);
-    CHECK(strcmp(c.counts_file, DEFAULT_COUNTS_FILE) == 0);
     REQUIRE(c.blocklist_count == 1);
     CHECK(strcmp(c.blocklists[0], DEFAULT_BLOCKLIST) == 0);
     config_free(&c);
@@ -97,7 +96,7 @@ static void test_set_invalid_values(void) {
     CHECK(config_set(&c, "interface", "256.0.0.1", NULL) != NULL);
     CHECK(strcmp(c.interface, "127.0.0.1") == 0);
     CHECK(config_set(&c, "verbose", "maybe", NULL) != NULL);
-    CHECK(config_set(&c, "counts-file", "", NULL) != NULL);
+    CHECK(config_set(&c, "counts-file", "counts.txt", NULL) != NULL); // Moved into the database
     CHECK(config_set(&c, "database", "", NULL) != NULL);
     CHECK(config_set(&c, "query-log", "queries.db", NULL) != NULL); // Used to be a path
     CHECK(config_set(&c, "blocklist", "", NULL) != NULL);
@@ -130,7 +129,6 @@ static void test_load_file(void) {
                                   "  port:5353   # trailing comment\n"
                                   "interface: 0.0.0.0\r\n"
                                   "local-records: \"hosts.txt\"\n"
-                                  "counts-file: /var/lib/counts.txt\n"
                                   "database: raphdns.db\n"
                                   "query-log: yes\n");
     config c;
@@ -140,7 +138,6 @@ static void test_load_file(void) {
     CHECK(c.port == 5353);
     CHECK(strcmp(c.interface, "0.0.0.0") == 0);
     CHECK(in_tmp_dir(c.local_records, "hosts.txt")); // Relative paths are relative to the config file
-    CHECK(strcmp(c.counts_file, "/var/lib/counts.txt") == 0);
     CHECK(in_tmp_dir(c.database, "raphdns.db"));
     CHECK(c.query_log);
     config_free(&c);
@@ -249,19 +246,18 @@ static void test_check_readable(void) {
     CHECK(check_readable("") != NULL);
 }
 
-// A missing file is writable as long as its directory is, as it's created at the first save
+// A missing file is writable as long as its directory is, as it's created when it's opened
 static void test_check_writable(void) {
     char missing[PATH_MAX];
     REQUIRE(FORMAT(missing, "%s/new.txt", tmp_dir));
     CHECK(check_writable(missing) == NULL);
-    CHECK(check_writable("/nonexistent_dir/counts.txt") != NULL);
+    CHECK(check_writable("/nonexistent_dir/raphdns.db") != NULL);
     CHECK(check_writable("") != NULL);
 }
 
 static void test_check_files(void) {
     config c;
     REQUIRE(config_init(&c));
-    CHECK(config_set(&c, "counts-file", write_file("counts.txt", ""), NULL) == NULL);
     char database[PATH_MAX];
     REQUIRE(FORMAT(database, "%s/raphdns.db", tmp_dir));
     CHECK(config_set(&c, "database", database, NULL) == NULL);
@@ -300,7 +296,7 @@ int main(void) {
     RUN(test_check_writable);
     RUN(test_check_files);
 
-    const char *files[] = {"all.conf", "lists.conf", "bad.conf", "layer.conf", "keep.conf", "exists.txt", "counts.txt", "block.txt"};
+    const char *files[] = {"all.conf", "lists.conf", "bad.conf", "layer.conf", "keep.conf", "exists.txt", "block.txt"};
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
         char path[PATH_MAX];
         if (FORMAT(path, "%s/%s", tmp_dir, files[i])) unlink(path);

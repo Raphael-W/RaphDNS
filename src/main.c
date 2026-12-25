@@ -16,7 +16,7 @@
 #include "popular.h"
 #include "db.h"
 
-#define USAGE "usage: %s [-v] [-q] [-a subnet]... [-p port] [-b address] [-l local_records_file] [-c query_counts_file] [-s database] [-d blocklist_file]... [-f config_file]\n"
+#define USAGE "usage: %s [-v] [-q] [-a subnet]... [-p port] [-b address] [-l local_records_file] [-s database] [-d blocklist_file]... [-f config_file]\n"
 
 // A config option given on the command line, kept until the config file has been read so it can override it
 typedef struct {
@@ -33,7 +33,6 @@ static const char *flag_key(const int flag) {
     case 'p': return "port";
     case 'b': return "interface";
     case 'l': return "local-records";
-    case 'c': return "counts-file";
     case 'q': return "query-log";
     case 's': return "database";
     case 'd': return "blocklist";
@@ -51,8 +50,8 @@ static bool build_config(config *cfg, const int argc, char *argv[]) {
     const char *config_path = NULL;
 
     int opt;
-    // "vqa:p:b:l:c:s:d:f:h" -> -v, -q and -h are flags, the rest take an argument
-    while ((opt = getopt(argc, argv, "vqa:p:b:l:c:s:d:f:h")) != -1) {
+    // "vqa:p:b:l:s:d:f:h" -> -v, -q and -h are flags, the rest take an argument
+    while ((opt = getopt(argc, argv, "vqa:p:b:l:s:d:f:h")) != -1) {
         const char *key = flag_key(opt);
         if (key) { // -v and -q have no argument, so they switch their option on
             options[option_count++] = (cli_option){.flag = (char)opt, .key = key, .value = opt == 'v' || opt == 'q' ? "yes" : optarg};

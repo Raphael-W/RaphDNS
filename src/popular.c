@@ -5,8 +5,6 @@
 #include "db.h"
 
 #include <ctype.h>
-#include <errno.h>
-#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -181,39 +179,9 @@ void popular_counts_increment(popular_counts *c, const dns_question *q) {
     if (e) e->count++;
 }
 
-// Writes every count to path as "name type class count" lines, after a first line holding the time it was saved
-// Writes to a temporary file first, so a crash part way through can't leave a half-written file behind
-static bool popular_counts_save_txt(const popular_counts *c, const char *path) {
-    char tmp_path[PATH_MAX];
-    if (snprintf(tmp_path, sizeof tmp_path, "%s.tmp", path) >= (int)sizeof tmp_path) return false;
-
-    FILE *f = fopen(tmp_path, "w");
-    if (!f) return false;
-
-    // Wall clock time, as monotonic time doesn't carry over between runs
-    fprintf(f, "%lld\n", (long long)time(NULL));
-    for (size_t i = 0; i < c->bucket_count; i++) {
-        for (const popular_question_entry *e = c->buckets[i]; e; e = e->next) {
-            if (e->count <= DECAY_THRESHOLD) continue;                       // Would be dropped on the next refresh anyway
-            const char *name = e->question.name[0] ? e->question.name : "."; // The root is stored as an empty name
-            if (strpbrk(name, " \t\r\n")) continue;                          // Would break the line format
-            // %.17g keeps every digit of the double, so counts load back exactly
-            fprintf(f, "%s %u %u %.17g\n", name, e->question.type, e->question.class, e->count);
-        }
-    }
-
-    bool ok = !ferror(f);
-    if (fclose(f) != 0) ok = false;
-    if (!ok || rename(tmp_path, path) != 0) {
-        remove(tmp_path);
-        return false;
-    }
-    return true;
-}
-
 // Replaces every count in the database with the ones in c. Any open transaction must be committed first
 // Done in one transaction, so if anything fails the old counts are kept. Returns whether it succeeded
-static bool popular_counts_save_db(const popular_counts *c) {
+bool popular_counts_save(const popular_counts *c) {
     if (db_begin() != SQLITE_OK) return false;
     if (sqlite3_exec(db, "DELETE FROM popular;", NULL, NULL, NULL) != SQLITE_OK) {
         log_db_error();
@@ -246,57 +214,9 @@ static bool popular_counts_save_db(const popular_counts *c) {
     return true;
 }
 
-// Saves every count to the text file at path, then to the database. Returns whether both succeeded
-bool popular_counts_save(const popular_counts *c, const char *path) {
-    if (!popular_counts_save_txt(c, path)) return false;
-    if (!popular_counts_save_db(c)) return false;
-    return true;
-}
-
-// Adds the counts saved in path, decayed by however long ago they were saved
-// Returns how many entries were loaded, 0 if the file doesn't exist, or -1 if it can't be read
-int popular_counts_load(popular_counts *c, const char *path, const double half_life) {
-    FILE *f = fopen(path, "r");
-    if (!f) return errno == ENOENT ? 0 : -1;
-
-    char line[512];
-    long long saved_at;
-    if (!fgets(line, sizeof line, f) || sscanf(line, "%lld", &saved_at) != 1) {
-        fclose(f);
-        return -1;
-    }
-
-    const double elapsed = difftime(time(NULL), (time_t)saved_at);
-    const double decay = elapsed > 0 ? pow(0.5, elapsed / half_life) : 1;
-
-    int loaded = 0;
-    while (fgets(line, sizeof line, f)) {
-        char name[256];
-        unsigned type, class;
-        double count;
-        if (sscanf(line, "%255s %u %u %lf", name, &type, &class, &count) != 4) continue; // Skip malformed lines
-        if (type > UINT16_MAX || class > UINT16_MAX) continue;
-
-        count *= decay;
-        if (count <= DECAY_THRESHOLD) continue;
-
-        dns_question q = {.type = (uint16_t)type, .class = (uint16_t)class};
-        if (strcmp(name, ".") != 0) strncpy(q.name, name, sizeof q.name - 1);
-
-        popular_question_entry *e = popular_counts_find_or_add(c, &q);
-        if (!e) break; // Out of memory
-        e->count += count;
-        loaded++;
-    }
-
-    fclose(f);
-    return loaded;
-}
-
 // Adds the counts saved in the database, each decayed by however long ago it was saved
 // Returns how many were loaded, or -1 if the database can't be read. If memory runs out, keeps those loaded so far
-// Not used yet. It can replace popular_counts_load once the counts in popular_counts.txt have been moved over
-int popular_counts_load_db(popular_counts *c, const double half_life) {
+int popular_counts_load(popular_counts *c, const double half_life) {
     int loaded = 0;
     int step_status = SQLITE_OK;
     sqlite3_stmt *select_stmt;

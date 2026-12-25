@@ -28,8 +28,8 @@ void popular_counts_resize(popular_counts *c, size_t new_count);
 void popular_counts_free(popular_counts *c);
 void popular_counts_increment(popular_counts *c, const dns_question *q);
 double popular_counts_lookup(popular_counts *c, const dns_question *q);
-bool popular_counts_save(const popular_counts *c, const char *path);
-int popular_counts_load(popular_counts *c, const char *path, const double half_life);
+bool popular_counts_save(const popular_counts *c);
+int popular_counts_load(popular_counts *c, const double half_life);
 
 typedef struct popular_heap {
     popular_question_entry **questions;

@@ -15,8 +15,6 @@ build/
 # Project Specific
 local_records.txt
 data/
-popular_counts.txt
-queries.db*
 raphdns.conf
 
 # Temp Files
