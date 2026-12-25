@@ -1,13 +1,13 @@
 # SQL queries
 
-Queries for analysing the database the server writes when started with `-q` (or `query-log:` in the config file).
+Queries for analysing the database the server writes when started with `-q` (or `query-log: yes` in the config file).
 
 Every query the server handles is saved as one row in the `queries` table, so these can answer questions the live logs can't, like how traffic splits over days or weeks.
 
 ## Running them
 
 ```sh
-sqlite3 -readonly -box queries.db < sql/stats.sql
+sqlite3 -readonly -box data/raphdns.db < sql/stats.sql
 ```
 
 The database uses WAL mode, so a read-only query won't block the running server.

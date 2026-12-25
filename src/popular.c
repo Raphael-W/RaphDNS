@@ -2,6 +2,7 @@
 #include "cache.h"
 #include "helpers.h"
 #include "packet.h"
+#include "db.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -16,9 +17,67 @@
 #define DECAY_THRESHOLD 0.25
 #define PREFETCH_MIN_TTL 30
 
+static sqlite3 *db;
+static sqlite3_stmt *insert_stmt;
+
 // Returns true if a and b have the same name (ignoring case), type and class
 static bool question_equal(const dns_question *a, const dns_question *b) {
     return strcasecmp(a->name, b->name) == 0 && (a->type == b->type) && (a->class == b->class);
+}
+
+// === DB ===
+
+// Stops using the database, without closing it. Does nothing if it was never opened
+void popular_close(void) {
+    sqlite3_finalize(insert_stmt);
+    insert_stmt = NULL;
+    db = NULL;
+}
+
+// Creates the popular table if it doesn't exist yet, then gets ready to save counts to conn
+// Returns SQLITE_OK on success, otherwise the SQLite error code. Never closes conn, as the caller owns it
+int popular_init(sqlite3 *conn) {
+    db = conn;
+    int exec_status = SQLITE_OK;
+
+    exec_status = db_begin();
+    if (exec_status != SQLITE_OK) {
+        popular_close();
+        return exec_status;
+    }
+    const char* sql =
+        "CREATE TABLE IF NOT EXISTS popular ("
+            "domain     TEXT    NOT NULL,"
+            "type       INTEGER NOT NULL,"
+            "class      INTEGER NOT NULL,"
+            "count      REAL    NOT NULL,"
+            "saved_at   INTEGER NOT NULL,"
+            "PRIMARY KEY (domain, type, class));";
+
+    exec_status = sqlite3_exec(db, sql, NULL, NULL, NULL);
+    if (exec_status != SQLITE_OK) {
+        log_db_error();
+        db_rollback();
+        popular_close();
+        return exec_status;
+    }
+
+    exec_status = db_commit();
+    if (exec_status != SQLITE_OK) {
+        db_rollback();
+        popular_close();
+        return exec_status;
+    }
+
+    const char* insert_statement_sql =
+        "INSERT INTO popular (domain, type, class, count, saved_at)"
+        "VALUES (?, ?, ?, ?, ?);";
+    int prep_status = sqlite3_prepare_v2(db, insert_statement_sql, -1, &insert_stmt, NULL);
+    if (prep_status != SQLITE_OK) {
+        log_db_error();
+        popular_close();
+    }
+    return prep_status;
 }
 
 // === HASHMAP ===
@@ -124,7 +183,7 @@ void popular_counts_increment(popular_counts *c, const dns_question *q) {
 
 // Writes every count to path as "name type class count" lines, after a first line holding the time it was saved
 // Writes to a temporary file first, so a crash part way through can't leave a half-written file behind
-bool popular_counts_save(const popular_counts *c, const char *path) {
+static bool popular_counts_save_txt(const popular_counts *c, const char *path) {
     char tmp_path[PATH_MAX];
     if (snprintf(tmp_path, sizeof tmp_path, "%s.tmp", path) >= (int)sizeof tmp_path) return false;
 
@@ -149,6 +208,48 @@ bool popular_counts_save(const popular_counts *c, const char *path) {
         remove(tmp_path);
         return false;
     }
+    return true;
+}
+
+// Replaces every count in the database with the ones in c. Any open transaction must be committed first
+// Done in one transaction, so if anything fails the old counts are kept. Returns whether it succeeded
+static bool popular_counts_save_db(const popular_counts *c) {
+    if (db_begin() != SQLITE_OK) return false;
+    if (sqlite3_exec(db, "DELETE FROM popular;", NULL, NULL, NULL) != SQLITE_OK) {
+        log_db_error();
+        db_rollback();
+        return false;
+    }
+    const time_t saved_at = time(NULL);
+    for (size_t i = 0; i < c->bucket_count; i++) {
+        for (const popular_question_entry *e = c->buckets[i]; e; e = e->next) {
+            if (e->count <= DECAY_THRESHOLD) continue;
+            sqlite3_bind_text(insert_stmt, 1, e->question.name, -1, SQLITE_STATIC);
+            sqlite3_bind_int(insert_stmt, 2, e->question.type);
+            sqlite3_bind_int(insert_stmt, 3, e->question.class);
+            sqlite3_bind_double(insert_stmt, 4, e->count);
+            sqlite3_bind_int64(insert_stmt, 5, saved_at);
+
+            if (sqlite3_step(insert_stmt) != SQLITE_DONE) {
+                sqlite3_reset(insert_stmt);
+                log_db_error();
+                db_rollback();
+                return false;
+            }
+            sqlite3_reset(insert_stmt);
+        }
+    }
+    if (db_commit() != SQLITE_OK) {
+        db_rollback();
+        return false;
+    }
+    return true;
+}
+
+// Saves every count to the text file at path, then to the database. Returns whether both succeeded
+bool popular_counts_save(const popular_counts *c, const char *path) {
+    if (!popular_counts_save_txt(c, path)) return false;
+    if (!popular_counts_save_db(c)) return false;
     return true;
 }
 
@@ -189,6 +290,51 @@ int popular_counts_load(popular_counts *c, const char *path, const double half_l
     }
 
     fclose(f);
+    return loaded;
+}
+
+// Adds the counts saved in the database, each decayed by however long ago it was saved
+// Returns how many were loaded, or -1 if the database can't be read. If memory runs out, keeps those loaded so far
+// Not used yet. It can replace popular_counts_load once the counts in popular_counts.txt have been moved over
+int popular_counts_load_db(popular_counts *c, const double half_life) {
+    int loaded = 0;
+    int step_status = SQLITE_OK;
+    sqlite3_stmt *select_stmt;
+    if (sqlite3_prepare_v2(db, "SELECT domain, type, class, count, saved_at FROM popular;", -1, &select_stmt, NULL) != SQLITE_OK) {
+        log_db_error();
+        return -1;
+    }
+
+    for (;;) {
+        step_status = sqlite3_step(select_stmt);
+        if (step_status != SQLITE_ROW) break;
+
+        const char *domain = (char *)sqlite3_column_text(select_stmt, 0);
+        uint16_t type = sqlite3_column_int(select_stmt, 1);
+        uint16_t class = sqlite3_column_int(select_stmt, 2);
+        double count = sqlite3_column_double(select_stmt, 3);
+        time_t saved_at = sqlite3_column_int64(select_stmt, 4);
+
+        const double elapsed = difftime(time(NULL), saved_at);
+        const double decay = elapsed > 0 ? pow(0.5, elapsed / half_life) : 1;
+
+        count *= decay;
+        if (count <= DECAY_THRESHOLD) continue;
+
+        dns_question q = {.type = type, .class = class};
+        strncpy(q.name, domain, sizeof q.name - 1);
+
+        popular_question_entry *e = popular_counts_find_or_add(c, &q);
+        if (!e) break; // Out of memory
+        e->count += count;
+        loaded++;
+    }
+
+    sqlite3_finalize(select_stmt);
+    if (step_status != SQLITE_DONE && step_status != SQLITE_ROW) {
+        log_db_error();
+        return -1;
+    }
     return loaded;
 }
 

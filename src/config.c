@@ -27,6 +27,7 @@ bool config_init(config *c) {
     *c = (config){.port = DEFAULT_PORT};
     c->interface = strdup(DEFAULT_INTERFACE);
     c->counts_file = strdup(DEFAULT_COUNTS_FILE);
+    c->database = strdup(DEFAULT_DATABASE);
     c->blocklists = malloc(sizeof *c->blocklists);
     if (c->blocklists) {
         c->blocklists[0] = strdup(DEFAULT_BLOCKLIST);
@@ -39,7 +40,7 @@ bool config_init(config *c) {
         for (size_t i = 0; i < DEFAULT_ALLOWED_COUNT; i++) config_subnet_parse(DEFAULT_ALLOWED[i], &c->allowed[c->allowed_count++]);
     }
     c->allowed_inherited = true;
-    return c->interface && c->counts_file && c->blocklists && c->blocklists[0] && c->allowed;
+    return c->interface && c->counts_file && c->database && c->blocklists && c->blocklists[0] && c->allowed;
 }
 
 // Frees every blocklist path, leaving c with none
@@ -55,7 +56,7 @@ void config_free(config *c) {
     free(c->interface);
     free(c->local_records);
     free(c->counts_file);
-    free(c->query_log);
+    free(c->database);
     free_blocklists(c);
     free(c->allowed);
     *c = (config){0};
@@ -179,6 +180,13 @@ const char *config_set(config *c, const char *key, const char *value, const char
         return NULL;
     }
 
+    if (strcmp(key, "query-log") == 0) {
+        const int b = parse_bool(value);
+        if (b < 0) return "must be yes or no";
+        c->query_log = b;
+        return NULL;
+    }
+
     if (strcmp(key, "port") == 0) {
         const int port = parse_port(value);
         if (port < 0) return "must be between 1-65535";
@@ -198,7 +206,7 @@ const char *config_set(config *c, const char *key, const char *value, const char
 
     if (strcmp(key, "local-records") == 0) return set_path(&c->local_records, value, base_dir);
     if (strcmp(key, "counts-file") == 0) return set_path(&c->counts_file, value, base_dir);
-    if (strcmp(key, "query-log") == 0) return set_path(&c->query_log, value, base_dir);
+    if (strcmp(key, "database") == 0) return set_path(&c->database, value, base_dir);
     if (strcmp(key, "blocklist") == 0) return add_blocklist(c, value, base_dir);
     if (strcmp(key, "allow") == 0) return add_allowed(c, value);
 
@@ -305,14 +313,12 @@ bool config_check_files(const config *c) {
         fprintf(stderr, "Invalid query counts file %s: %s\n", c->counts_file, error);
         ok = false;
     }
-    if (c->query_log) {
-        error = check_writable(c->query_log);
-        // SQLite also writes to the file itself, and opens it read-only without an error if it can't
-        if (!error && access(c->query_log, F_OK) == 0 && access(c->query_log, W_OK) != 0) error = strerror(errno);
-        if (error) {
-            fprintf(stderr, "Invalid query log database %s: %s\n", c->query_log, error);
-            ok = false;
-        }
+    error = check_writable(c->database);
+    // SQLite also writes to the file itself, and opens it read-only without an error if it can't
+    if (!error && access(c->database, F_OK) == 0 && access(c->database, W_OK) != 0) error = strerror(errno);
+    if (error) {
+        fprintf(stderr, "Invalid database %s: %s\n", c->database, error);
+        ok = false;
     }
     for (size_t i = 0; i < c->blocklist_count; i++) {
         if ((error = check_readable(c->blocklists[i]))) {

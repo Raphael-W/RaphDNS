@@ -30,9 +30,15 @@ void query_log_close(void) {
 // Returns SQLITE_OK on success, otherwise the SQLite error code. Never closes conn, as the caller owns it
 int query_log_init(sqlite3 *conn) {
     db = conn;
-    const char* sql =
-        "BEGIN;"
+    int exec_status = SQLITE_OK;
 
+    exec_status = db_begin();
+    if (exec_status != SQLITE_OK) {
+        query_log_close();
+        return exec_status;
+    }
+
+    const char* sql =
         "CREATE TABLE IF NOT EXISTS queries ("
             "id          INTEGER PRIMARY KEY,"
             "timestamp   INTEGER NOT NULL,"   // Unix time in ms
@@ -42,14 +48,19 @@ int query_log_init(sqlite3 *conn) {
             "outcome     TEXT    NOT NULL,"   // "Resolved", "Blocked" etc.
             "detail      TEXT,"               // NULL if there's nothing to add
             "duration_ns INTEGER NOT NULL );"
-        "CREATE INDEX IF NOT EXISTS queries_timestamp ON queries (timestamp);"
+        "CREATE INDEX IF NOT EXISTS queries_timestamp ON queries (timestamp);";
 
-        "COMMIT;";
-
-    int exec_status = sqlite3_exec(db, sql, NULL, NULL, NULL);
+    exec_status = sqlite3_exec(db, sql, NULL, NULL, NULL);
     if (exec_status != SQLITE_OK) {
         log_db_error();
-        sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+        db_rollback();
+        query_log_close();
+        return exec_status;
+    }
+
+    exec_status = db_commit();
+    if (exec_status != SQLITE_OK) {
+        db_rollback();
         query_log_close();
         return exec_status;
     }
@@ -71,9 +82,7 @@ static void save_query(const char *status, const dns_question *question, const c
     if (!db) return;
 
     if (sqlite3_get_autocommit(db) != 0) {
-        int begin_status = sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
-        if (begin_status != SQLITE_OK) log_db_error();
-        else commit_due_time = now_seconds() + COMMIT_INTERVAL;
+        if (db_begin() == SQLITE_OK) commit_due_time = now_seconds() + COMMIT_INTERVAL;
     }
 
     char client_address[INET_ADDRSTRLEN];
@@ -94,19 +103,15 @@ static void save_query(const char *status, const dns_question *question, const c
     sqlite3_bind_text(insert_stmt, 6, detail, -1, SQLITE_STATIC);               //detail
     sqlite3_bind_int64(insert_stmt, 7, elapsed);                                //duration_ns
 
-    int insert_status = sqlite3_step(insert_stmt);
-    if (insert_status != SQLITE_DONE) {
-        log_db_error();
-    }
+    if (sqlite3_step(insert_stmt) != SQLITE_DONE) log_db_error();
     sqlite3_reset(insert_stmt);
 }
 
 // Commits the open transaction, if there is one, so the saved queries are written to disk
+// If that fails and it's still open, it's due to be tried again after COMMIT_INTERVAL. Does nothing if the log isn't open
 void commit_queries(void) {
     if (!db) return;
-    if (sqlite3_get_autocommit(db) == 0) {
-        if (sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) log_db_error();
-    }
+    db_commit();
     if (sqlite3_get_autocommit(db) != 0) commit_due_time = 0;
     else commit_due_time = now_seconds() + COMMIT_INTERVAL;
 }

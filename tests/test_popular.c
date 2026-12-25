@@ -1,5 +1,6 @@
 #include "popular.h"
 #include "cache.h"
+#include "db.h"
 #include "harness.h"
 
 #include <math.h>
@@ -527,6 +528,10 @@ int main(void) {
         return 1;
     }
 
+    // Saving writes to the database as well as the file. Kept in memory, so there's nothing to clean up
+    sqlite3 *conn = open_db(":memory:");
+    if (!conn || popular_init(conn) != SQLITE_OK) return 1;
+
     RUN(test_create_query_counts);
     RUN(test_free_empties_query_counts);
     RUN(test_unknown_question_counts_zero);
@@ -559,6 +564,8 @@ int main(void) {
     RUN(test_load_future_save_time_not_grown);
     RUN(test_load_adds_to_existing_counts);
 
+    popular_close();
+    close_db();
     rmdir(tmp_dir);
     printf("\n%d/%d checks passed\n", checks - failures, checks);
     return failures ? 1 : 0;

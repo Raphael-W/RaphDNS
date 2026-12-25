@@ -73,7 +73,8 @@ dig @127.0.0.1 example.com
 | `-b [address]` | IPv4 address to bind to. Use `0.0.0.0` for all interfaces | `127.0.0.1` |
 | `-l [file]`    | Hosts-style file of local records (`address name...`)     | None        |
 | `-c [file]`    | File the popular query counts are saved to                | `popular_counts.txt` |
-| `-q [file]`    | SQLite database every query is saved to                   | None        |
+| `-s [file]`    | SQLite database everything persistent is saved to         | `data/raphdns.db` |
+| `-q`           | Save every query to the database                          | Off         |
 | `-d [file]`    | Blocklist file, one domain per line. Repeat for several   | `blocklist.txt` |
 | `-a [subnet]`  | Subnet allowed to make queries, like `192.168.1.0/24`. Repeat for several | Private ranges and loopback |
 | `-f [file]`    | Config file                                               | None        |
@@ -120,7 +121,7 @@ Written from scratch in C. Each query is checked against the blocklist, then loc
 - [ ] Include an SOA record in blocked NXDOMAIN responses, so clients can cache them instead of asking again (RFC 2308)
 
 ### Logging and storage
-- [ ] Store all persistent data (e.g. the popular query counts) in the SQLite database instead of separate files - make database mandatory
+- [ ] Store all persistent data (e.g. the popular query counts) in the SQLite database instead of separate files
 - [ ] Consider updating the stats from `log_query` instead of separately in `network.c`
 
 ### CLI

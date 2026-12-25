@@ -18,7 +18,7 @@ void close_db(void) {
 }
 
 // Sets the pragmas for the connection
-// Returns SQLITE_OK on success, otherwise closes the database and returns the error
+// Returns SQLITE_OK on success, otherwise closes the database and returns the SQLite error code (logging why)
 static int init_db(void) {
     const char* sql =
         "PRAGMA journal_mode=WAL;"
@@ -44,4 +44,34 @@ sqlite3 *open_db(const char *filename) {
     sqlite3_busy_timeout(db, 50); // wait up to 50 ms for another connection's lock
     init_db();
     return db;
+}
+
+// Undoes everything since db_begin. Does nothing if no transaction is open, as SQLite sometimes rolls back by itself
+// Returns SQLITE_OK on success, otherwise the SQLite error code (logging why)
+int db_rollback(void) {
+    int exec_status = SQLITE_OK;
+    if (sqlite3_get_autocommit(db) == 0) {
+        exec_status = sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+        if (exec_status != SQLITE_OK) log_db_error();
+    }
+    return exec_status;
+}
+
+// Starts a transaction. Fails if one is already open, leaving it as it was
+// Returns SQLITE_OK on success, otherwise the SQLite error code (logging why)
+int db_begin(void) {
+    int exec_status = sqlite3_exec(db, "BEGIN;", NULL, NULL, NULL);
+    if (exec_status != SQLITE_OK) log_db_error();
+    return exec_status;
+}
+
+// Commits the open transaction, if there is one. A failed commit can leave it open, so the caller can retry or roll back
+// Returns SQLITE_OK on success, otherwise the SQLite error code (logging why)
+int db_commit(void) {
+    int exec_status = SQLITE_OK;
+    if (sqlite3_get_autocommit(db) == 0) {
+        exec_status = sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL);
+        if (exec_status != SQLITE_OK) log_db_error();
+    }
+    return exec_status;
 }

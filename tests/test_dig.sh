@@ -13,10 +13,10 @@ if ! command -v dig > /dev/null; then
 fi
 
 LOG=$(mktemp)
-COUNTS_DIR=$(mktemp -d) # So the test doesn't overwrite the real query counts
-"$DNS_BIN" -v -p "$PORT" -c "$COUNTS_DIR/counts.txt" > "$LOG" 2>&1 &
+DATA_DIR=$(mktemp -d) # So the test doesn't overwrite the real query counts or database
+"$DNS_BIN" -v -p "$PORT" -c "$DATA_DIR/counts.txt" -s "$DATA_DIR/raphdns.db" > "$LOG" 2>&1 &
 SERVER=$!
-trap 'kill $SERVER 2> /dev/null; wait $SERVER 2> /dev/null; rm -f "$LOG"; rm -rf "$COUNTS_DIR"' EXIT
+trap 'kill $SERVER 2> /dev/null; wait $SERVER 2> /dev/null; rm -f "$LOG"; rm -rf "$DATA_DIR"' EXIT
 
 checks=0
 failures=0

@@ -13,9 +13,10 @@
 #include "local.h"
 #include "network.h"
 #include "query_log.h"
+#include "popular.h"
 #include "db.h"
 
-#define USAGE "usage: %s [-v] [-a subnet]... [-p port] [-b address] [-l local_records_file] [-c query_counts_file] [-q query_log_db] [-d blocklist_file]... [-f config_file]\n"
+#define USAGE "usage: %s [-v] [-q] [-a subnet]... [-p port] [-b address] [-l local_records_file] [-c query_counts_file] [-s database] [-d blocklist_file]... [-f config_file]\n"
 
 // A config option given on the command line, kept until the config file has been read so it can override it
 typedef struct {
@@ -34,6 +35,7 @@ static const char *flag_key(const int flag) {
     case 'l': return "local-records";
     case 'c': return "counts-file";
     case 'q': return "query-log";
+    case 's': return "database";
     case 'd': return "blocklist";
     default: return NULL;
     }
@@ -49,11 +51,11 @@ static bool build_config(config *cfg, const int argc, char *argv[]) {
     const char *config_path = NULL;
 
     int opt;
-    // "va:p:b:l:c:q:d:f:h" -> -v and -h are flags, the rest take an argument
-    while ((opt = getopt(argc, argv, "va:p:b:l:c:q:d:f:h")) != -1) {
+    // "vqa:p:b:l:c:s:d:f:h" -> -v, -q and -h are flags, the rest take an argument
+    while ((opt = getopt(argc, argv, "vqa:p:b:l:c:s:d:f:h")) != -1) {
         const char *key = flag_key(opt);
-        if (key) { // -v has no argument, so it switches its option on
-            options[option_count++] = (cli_option){.flag = (char)opt, .key = key, .value = opt == 'v' ? "yes" : optarg};
+        if (key) { // -v and -q have no argument, so they switch their option on
+            options[option_count++] = (cli_option){.flag = (char)opt, .key = key, .value = opt == 'v' || opt == 'q' ? "yes" : optarg};
         } else if (opt == 'f') {
             config_path = optarg;
         } else if (opt == 'h') {
@@ -64,6 +66,13 @@ static bool build_config(config *cfg, const int argc, char *argv[]) {
             free(options);
             return false;
         }
+    }
+
+    // getopt stops at the first one, so any options after it would be silently ignored
+    if (optind < argc) {
+        fprintf(stderr, "Unexpected argument: %s\n", argv[optind]);
+        free(options);
+        return false;
     }
 
     bool ok = true;
@@ -90,10 +99,11 @@ static bool build_config(config *cfg, const int argc, char *argv[]) {
     return ok && config_check_files(cfg);
 }
 
-// Seeds rand(), builds the config, loads local records and blocklists, then runs the server. Returns its exit status
+// Seeds rand(), creates the data directory, builds the config, loads local records and blocklists, opens the database,
+// then runs the server. Returns its exit status
 int main(int argc, char *argv[]) {
     srand(time(NULL)); // Randomise rand() calls
-    if (mkdir("data", 0755) == -1) {
+    if (mkdir(DEFAULT_DATA_DIR, 0755) == -1) {
         if (errno != EEXIST) {
             fprintf(stderr, "Failed to create data directory: %s\n", strerror(errno));
             return 1;
@@ -140,25 +150,27 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    // --- OPEN QUERY LOG ---
-    sqlite3 *conn = NULL;
-    if (cfg.query_log) {
-        conn = open_db(cfg.query_log);
-        if (!conn) {
-            printf("Failed to open query log %s\n", cfg.query_log);
-            return 1;
-        }
-        if (query_log_init(conn) != SQLITE_OK) {
-            close_db();
-            return 1;
-        }
+    // --- OPEN DATABASE ---
+    sqlite3 *conn = open_db(cfg.database);
+    if (!conn) {
+        printf("Failed to open database %s\n", cfg.database);
+        return 1;
+    }
+    if (popular_init(conn) != SQLITE_OK) {
+        close_db();
+        return 1;
+    }
+    if (cfg.query_log && query_log_init(conn) != SQLITE_OK) {
+        popular_close();
+        close_db();
+        return 1;
     }
 
     // --- BEGIN LISTENING ---
     const int status = network_listen(&cfg, l, r);
 
-    // Both do nothing if the database was never opened
-    query_log_close();
+    query_log_close(); // Does nothing if query logging is off
+    popular_close();
     close_db();
     config_free(&cfg);
     return status;

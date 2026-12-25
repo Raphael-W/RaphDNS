@@ -222,7 +222,7 @@ static void test_commit_after_rollback(void) {
     CHECK(committed_rows(path) == 0);
 }
 
-// Without -q there's no database, so logging and committing do nothing
+// Without -q the log is never started, so logging and committing do nothing
 static void test_no_db(void) {
     const struct sockaddr_in addr = client();
     log_query(NULL, "Blocked", NULL, NULL, &addr, 1, false);

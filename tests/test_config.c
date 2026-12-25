@@ -44,7 +44,8 @@ static void test_defaults(void) {
     CHECK(c.port == 53);
     CHECK(strcmp(c.interface, "127.0.0.1") == 0);
     CHECK(c.local_records == NULL);
-    CHECK(c.query_log == NULL);
+    CHECK(!c.query_log);
+    CHECK(strcmp(c.database, DEFAULT_DATABASE) == 0);
     CHECK(strcmp(c.counts_file, DEFAULT_COUNTS_FILE) == 0);
     REQUIRE(c.blocklist_count == 1);
     CHECK(strcmp(c.blocklists[0], DEFAULT_BLOCKLIST) == 0);
@@ -97,7 +98,8 @@ static void test_set_invalid_values(void) {
     CHECK(strcmp(c.interface, "127.0.0.1") == 0);
     CHECK(config_set(&c, "verbose", "maybe", NULL) != NULL);
     CHECK(config_set(&c, "counts-file", "", NULL) != NULL);
-    CHECK(config_set(&c, "query-log", "", NULL) != NULL);
+    CHECK(config_set(&c, "database", "", NULL) != NULL);
+    CHECK(config_set(&c, "query-log", "queries.db", NULL) != NULL); // Used to be a path
     CHECK(config_set(&c, "blocklist", "", NULL) != NULL);
     CHECK(config_set(&c, "no-such-option", "yes", NULL) != NULL);
     CHECK(config_set(&c, "allow-all-clients", "yes", NULL) != NULL); // Replaced by allow
@@ -129,7 +131,8 @@ static void test_load_file(void) {
                                   "interface: 0.0.0.0\r\n"
                                   "local-records: \"hosts.txt\"\n"
                                   "counts-file: /var/lib/counts.txt\n"
-                                  "query-log: queries.db\n");
+                                  "database: raphdns.db\n"
+                                  "query-log: yes\n");
     config c;
     REQUIRE(config_init(&c));
     CHECK(config_load(&c, path) == 0);
@@ -138,7 +141,8 @@ static void test_load_file(void) {
     CHECK(strcmp(c.interface, "0.0.0.0") == 0);
     CHECK(in_tmp_dir(c.local_records, "hosts.txt")); // Relative paths are relative to the config file
     CHECK(strcmp(c.counts_file, "/var/lib/counts.txt") == 0);
-    CHECK(in_tmp_dir(c.query_log, "queries.db"));
+    CHECK(in_tmp_dir(c.database, "raphdns.db"));
+    CHECK(c.query_log);
     config_free(&c);
 }
 
@@ -258,6 +262,9 @@ static void test_check_files(void) {
     config c;
     REQUIRE(config_init(&c));
     CHECK(config_set(&c, "counts-file", write_file("counts.txt", ""), NULL) == NULL);
+    char database[PATH_MAX];
+    REQUIRE(FORMAT(database, "%s/raphdns.db", tmp_dir));
+    CHECK(config_set(&c, "database", database, NULL) == NULL);
     CHECK(config_set(&c, "blocklist", write_file("block.txt", "ads.com\n"), NULL) == NULL);
     CHECK(config_check_files(&c));
 

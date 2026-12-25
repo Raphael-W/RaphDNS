@@ -42,8 +42,10 @@ static void request_stop(int sig) {
     stop_requested = 1;
 }
 
-// Saves the popular query counts to path, logging if it fails
+// Saves the popular query counts to path and the database, logging if it fails
+// Commits any pending queries first, as saving the counts needs its own transaction
 static void save_query_counts(const popular_counts *qc, const char *path) {
+    commit_queries();
     if (!popular_counts_save(qc, path)) log_message("WARNING: ", LOG_YELLOW, "Couldn't save query counts to %s", path);
 }
 

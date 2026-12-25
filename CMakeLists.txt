@@ -42,7 +42,7 @@ endforeach()
 
 # main.c only parses arguments before starting the server, so check that by running it
 add_test(NAME cli_help COMMAND raphdns -h)
-foreach(args "-p;0" "-p;65536" "-p;12abc" "-p;" "-b;256.0.0.1" "-c;" "-c;/nonexistent_dir/counts.txt" "-q;" "-q;/nonexistent_dir/queries.db" "-d;/nonexistent_dir/block.txt" "-f;/nonexistent_dir/raphdns.conf" "-a;10.0.0.0/33" "-a" "-x")
+foreach(args "-p;0" "-p;65536" "-p;12abc" "-p;" "-b;256.0.0.1" "-c;" "-c;/nonexistent_dir/counts.txt" "-s;" "-s;/nonexistent_dir/raphdns.db" "-q;queries.db" "-d;/nonexistent_dir/block.txt" "-f;/nonexistent_dir/raphdns.conf" "-a;10.0.0.0/33" "-a" "-x")
     string(REPLACE ";" "_" test_name "cli_rejects${args}")
     add_test(NAME ${test_name} COMMAND raphdns ${args})
     set_tests_properties(${test_name} PROPERTIES WILL_FAIL TRUE)
@@ -65,5 +65,7 @@ endif()
 target_compile_options(dnscore PUBLIC -Wall -Wextra -g -O2)
 target_compile_definitions(dnscore PUBLIC
         DEFAULT_BLOCKLIST="${PROJECT_SOURCE_DIR}/blocklist.txt"
+        DEFAULT_DATA_DIR="${PROJECT_SOURCE_DIR}/data"
+        DEFAULT_DATABASE="${PROJECT_SOURCE_DIR}/data/raphdns.db"
         DEFAULT_COUNTS_FILE="${PROJECT_SOURCE_DIR}/popular_counts.txt"
         VERSION="${GIT_VERSION}")
