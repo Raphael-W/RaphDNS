@@ -21,6 +21,8 @@ size_t get_cache_count(void);
 size_t get_prefetch_count(void);
 size_t get_block_count(void);
 size_t get_local_count(void);
+time_t get_total_cache_response_time(void);
+time_t get_total_resolve_response_time(void);
 time_t get_avg_cache_response_time(void);
 time_t get_avg_resolve_response_time(void);
 size_t get_memory(void);

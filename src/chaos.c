@@ -127,6 +127,7 @@ chaos_status chaos_get_reply(dns_packet *packet, dns_packet *reply) {
         }
         const double total = t.total > 0 ? (double)t.total : 1; // Avoids dividing by 0
         const double cached = t.cached > 0 ? (double)t.cached : 1;
+        const double resolved = t.resolved > 0 ? (double)t.resolved : 1;
         const double answered = t.cached + t.resolved > 0 ? (double)(t.cached + t.resolved) : 1;
 
         if (add_txt_answer_record(q, reply, "Since: %s", since) == -1) return CHAOS_ERROR;
@@ -137,8 +138,8 @@ chaos_status chaos_get_reply(dns_packet *packet, dns_packet *reply) {
         if (add_txt_answer_record(q, reply, "Prefetched: %lld (%.1f%% of cached)", (long long)t.prefetched, 100.0 * t.prefetched / cached) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Blocked: %lld (%.1f%%)", (long long)t.blocked, 100.0 * t.blocked / total) == -1) return CHAOS_ERROR;
         if (add_txt_answer_record(q, reply, "Local: %lld (%.1f%%)", (long long)t.local, 100.0 * t.local / total) == -1) return CHAOS_ERROR;
-        if (add_txt_answer_record(q, reply, "Avg cached response: %.2fms", t.avg_cache_ns / 1e6) == -1) return CHAOS_ERROR;
-        if (add_txt_answer_record(q, reply, "Avg resolved response: %.2fms", t.avg_resolve_ns / 1e6) == -1) return CHAOS_ERROR;
+        if (add_txt_answer_record(q, reply, "Avg cached response: %.2fms", (double)t.cache_ns / cached / 1e6) == -1) return CHAOS_ERROR;
+        if (add_txt_answer_record(q, reply, "Avg resolved response: %.2fms", (double)t.resolve_ns / resolved / 1e6) == -1) return CHAOS_ERROR;
         return CHAOS_ANSWER;
     }
     else if (comp == DIFFERENT_TYPE) return CHAOS_NO_DATA;

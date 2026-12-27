@@ -1,6 +1,7 @@
-// add_txt_answer_record is static, so this includes the source to get access to it.
-// dnscore's copy of chaos.o is never linked in, as nothing here needs a symbol from it
+// add_txt_answer_record and the stats counters are static, so this includes the sources to get access to them.
+// dnscore's copies of chaos.o and stats.o are never linked in, as nothing here needs a symbol from them
 #include "../src/chaos.c"
+#include "../src/stats.c"
 #include "db.h"
 #include "harness.h"
 #include "query_log.h"
@@ -10,6 +11,12 @@
 
 // FIXTURES
 static char tmp_dir[PATH_MAX];
+
+// The counters start at 0 when the server does
+static void reset_stats(void) {
+    query_count = resolve_count = cache_count = prefetch_count = block_count = local_count = 0;
+    total_cache_response_time = total_resolve_response_time = 0;
+}
 
 static dns_packet chaos_query(const char *name, const uint16_t type) {
     dns_packet p = {.id = 0x1234, .rd = true, .qd_count = 1};
@@ -143,6 +150,7 @@ static void test_unknown_name_refused(void) {
 
 // LIVE STATS
 static void test_stats(void) {
+    reset_stats();
     set_start_time();
     for (int i = 0; i < 20; i++) inc_query_count();
     for (int i = 0; i < 2; i++) inc_resolve_count();
@@ -199,6 +207,7 @@ static void test_all_stats_empty_log(void) {
     REQUIRE(FORMAT(path, "%s/%s", tmp_dir, "empty.db"));
     sqlite3 *conn = open_db(path);
     REQUIRE(conn);
+    reset_stats();
     REQUIRE(query_log_init(conn) == SQLITE_OK);
 
     dns_packet query = chaos_query("all.stats.server", DNS_TYPE_TXT);
@@ -222,6 +231,7 @@ static void test_all_stats(void) {
     REQUIRE(FORMAT(path, "%s/%s", tmp_dir, "all.db"));
     sqlite3 *conn = open_db(path);
     REQUIRE(conn);
+    reset_stats();
     REQUIRE(query_log_init(conn) == SQLITE_OK);
 
     struct sockaddr_in addr = {.sin_family = AF_INET};
@@ -256,6 +266,56 @@ static void test_all_stats(void) {
     remove_db(path);
 }
 
+// The totals from before a restart are read back once, then the live stats are added on top
+static void test_all_stats_after_restart(void) {
+    char path[PATH_MAX];
+    REQUIRE(FORMAT(path, "%s/%s", tmp_dir, "restart.db"));
+    sqlite3 *conn = open_db(path);
+    REQUIRE(conn);
+    reset_stats();
+    REQUIRE(query_log_init(conn) == SQLITE_OK);
+
+    const struct sockaddr_in addr = {.sin_family = AF_INET};
+    log_query(OUTCOME_ANSWERED, NULL, "from cache", &addr, 1000000, false);
+    log_query(OUTCOME_ANSWERED, NULL, "from cache", &addr, 1000000, false);
+    log_query(OUTCOME_PREFETCHED, NULL, "from prefetch", &addr, 1000000, false);
+    log_query(OUTCOME_RESOLVED, NULL, NULL, &addr, 10000000, false);
+    log_query(OUTCOME_BLOCKED, NULL, NULL, &addr, 1, false);
+    query_log_totals before;
+    CHECK(query_log_stats(&before) == 0);
+    query_log_close();
+    close_db();
+
+    conn = open_db(path);
+    REQUIRE(conn);
+    reset_stats();
+    REQUIRE(query_log_init(conn) == SQLITE_OK);
+    log_query(OUTCOME_PREFETCHED, NULL, "from prefetch", &addr, 5000000, false);
+    log_query(OUTCOME_RESOLVED, NULL, NULL, &addr, 30000000, false);
+    log_query(OUTCOME_LOCAL, NULL, NULL, &addr, 1, false);
+
+    query_log_totals after;
+    CHECK(query_log_stats(&after) == 0);
+    CHECK(after.total == 8);
+    CHECK(after.cached == 4);
+    CHECK(after.prefetched == 2);
+    CHECK(after.resolved == 2);
+    CHECK(after.blocked == 1);
+    CHECK(after.local == 1);
+    CHECK(before.first_timestamp_ms > 0);
+    CHECK(after.first_timestamp_ms == before.first_timestamp_ms);
+
+    dns_packet query = chaos_query("all.stats.server", DNS_TYPE_TXT);
+    dns_packet reply = {0};
+    CHECK(chaos_get_reply(&query, &reply) == CHAOS_ANSWER);
+    CHECK(answer_is(&reply, 8, "Avg cached response: 2.00ms")); // Over all 4, not the average of 1ms and 5ms
+    CHECK(answer_is(&reply, 9, "Avg resolved response: 20.00ms"));
+    free_dns_packet(&reply);
+    query_log_close();
+    close_db();
+    remove_db(path);
+}
+
 int main(void) {
     const char *base = getenv("TMPDIR");
     snprintf(tmp_dir, sizeof tmp_dir, "%s/dns_chaos_XXXXXX", base && *base ? base : "/tmp");
@@ -275,6 +335,7 @@ int main(void) {
     RUN(test_all_stats_without_log);
     RUN(test_all_stats_empty_log);
     RUN(test_all_stats);
+    RUN(test_all_stats_after_restart);
 
     rmdir(tmp_dir);
 

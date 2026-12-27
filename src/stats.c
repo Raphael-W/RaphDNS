@@ -36,6 +36,8 @@ size_t get_cache_count(void) { return cache_count; }
 size_t get_prefetch_count(void) { return prefetch_count; }
 size_t get_block_count(void) { return block_count; }
 size_t get_local_count(void) { return local_count; }
+time_t get_total_cache_response_time(void) { return total_cache_response_time; }
+time_t get_total_resolve_response_time(void) { return total_resolve_response_time; }
 time_t get_avg_cache_response_time(void) {
     if (cache_count == 0) return 0;
     return total_cache_response_time / cache_count;

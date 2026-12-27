@@ -33,8 +33,8 @@ typedef struct {
     int64_t resolved;
     int64_t blocked;
     int64_t local;
-    double avg_cache_ns;
-    double avg_resolve_ns;
+    int64_t cache_ns;   // Total response time of cached queries
+    int64_t resolve_ns; // Total response time of resolved queries
     int64_t first_timestamp_ms; // When the log starts, 0 if it's empty
 } query_log_totals;
 
