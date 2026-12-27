@@ -2,6 +2,7 @@
 #include "helpers.h"
 #include "packet.h"
 #include "db.h"
+#include "stats.h"
 
 #include <stdio.h>
 #include <netinet/in.h>
@@ -199,8 +200,64 @@ static void print_query(const char *colour, const char *status, const dns_questi
                 bracket ? " (" : "", detail ? detail : "", bracket ? ")" : "");
 }
 
-// Saves a query to the log, and prints it too if verbose
-void log_query(const char *colour, const char *status, const dns_question *question, const char *detail, const struct sockaddr_in *addr, const uint64_t elapsed, const bool verbose) {
+// Saves a query to the log, updates states and prints it too if verbose
+void log_query(const query_outcome outcome, const dns_question *question, const char *detail, const struct sockaddr_in *addr, const uint64_t elapsed, const bool verbose) {
+    const char *colour = NULL;
+    const char *status = NULL;
+
+    inc_query_count();
+    switch (outcome) {
+    case OUTCOME_RESOLVED:
+        status = "Resolved";
+        colour = LOG_GREEN;
+        inc_resolve_count();
+        add_resolve_response_time(elapsed);
+        break;
+    case OUTCOME_PREFETCHED:
+        inc_prefetch_count();
+        // Prefetching is also answering, so should fallthrough to OUTCOME_ANSWERED
+    case OUTCOME_ANSWERED:
+        status = "Answered";
+        colour = LOG_GREEN;
+        inc_cache_count();
+        add_cache_response_time(elapsed);
+        break;
+    case OUTCOME_BLOCKED:
+        status = "Blocked";
+        colour = LOG_RED;
+        inc_block_count();
+        break;
+    case OUTCOME_LOCAL:
+        status = "Local";
+        colour = detail ? LOG_YELLOW : LOG_GREEN; // Only has a detail if there was no answer
+        inc_local_count();
+        break;
+    case OUTCOME_FAILED:
+        status = "Failed";
+        colour = LOG_YELLOW;
+        break;
+    case OUTCOME_REJECTED:
+        status = "Rejected";
+        colour = LOG_YELLOW;
+        break;
+    case OUTCOME_MALFORMED:
+        status = "Malformed";
+        colour = LOG_YELLOW;
+        break;
+    case OUTCOME_CHAOS:
+        status = "Chaos";
+        colour = detail ? LOG_YELLOW : LOG_GREEN; // Only has a detail if there was no answer
+        break;
+    case OUTCOME_REFUSED:
+        status = "Refused";
+        colour = LOG_YELLOW;
+        break;
+    case OUTCOME_DUPLICATE:
+        status = "Duplicate";
+        colour = LOG_YELLOW;
+        break;
+    }
+
     if (verbose) print_query(colour, status, question, detail, addr, elapsed);
 
     save_query(status, question, detail, addr, elapsed);

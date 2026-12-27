@@ -2,6 +2,7 @@
 // dnscore's copy of query_log.o is never linked in, as nothing here needs a symbol from it
 #include "../src/query_log.c"
 #include "harness.h"
+#include "query_log.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -126,7 +127,7 @@ static void test_save_query_values(void) {
     const struct sockaddr_in addr = client();
     const dns_question q = {.name = "it's.example.com", .type = DNS_TYPE_AAAA, .class = DNS_CLASS_IN}; // A quote can't break the SQL
     const int64_t before = wall_clock_ms();
-    log_query(NULL, "Resolved", &q, "from cache", &addr, 5000000000ULL, false);
+    log_query(OUTCOME_RESOLVED, &q, "from cache", &addr, 5000000000ULL, false);
     const int64_t after = wall_clock_ms();
     commit_queries();
 
@@ -154,7 +155,7 @@ static void test_save_query_nulls(void) {
     REQUIRE(open_log(path));
 
     const struct sockaddr_in addr = client();
-    log_query(NULL, "Malformed", NULL, NULL, &addr, 42, false);
+    log_query(OUTCOME_MALFORMED, NULL, NULL, &addr, 42, false);
     commit_queries();
 
     sqlite3_stmt *stmt;
@@ -180,11 +181,11 @@ static void test_batch_commits_together(void) {
     const struct sockaddr_in addr = client();
     const dns_question q = {.name = "example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN};
     const time_t start = now_seconds();
-    log_query(NULL, "Resolved", &q, NULL, &addr, 1, false);
+    log_query(OUTCOME_RESOLVED, &q, NULL, &addr, 1, false);
     const time_t due = query_log_commit_due();
     CHECK(due >= start + COMMIT_INTERVAL && due <= now_seconds() + COMMIT_INTERVAL);
 
-    log_query(NULL, "Answered", &q, "from cache", &addr, 1, false);
+    log_query(OUTCOME_ANSWERED, &q, "from cache", &addr, 1, false);
     CHECK(query_log_commit_due() == due); // Joining a batch doesn't push its commit back
     CHECK(committed_rows(path) == 0);
 
@@ -200,7 +201,7 @@ static void test_close_commits(void) {
     REQUIRE(fresh_db_path(&path, "close.db"));
     REQUIRE(open_log(path));
     const struct sockaddr_in addr = client();
-    log_query(NULL, "Blocked", NULL, NULL, &addr, 1, false);
+    log_query(OUTCOME_BLOCKED, NULL, NULL, &addr, 1, false);
     close_log();
     CHECK(committed_rows(path) == 1);
     CHECK(query_log_commit_due() == 0);
@@ -212,7 +213,7 @@ static void test_commit_after_rollback(void) {
     REQUIRE(fresh_db_path(&path, "rollback.db"));
     REQUIRE(open_log(path));
     const struct sockaddr_in addr = client();
-    log_query(NULL, "Blocked", NULL, NULL, &addr, 1, false);
+    log_query(OUTCOME_BLOCKED, NULL, NULL, &addr, 1, false);
     REQUIRE(query_log_commit_due() != 0);
 
     REQUIRE(sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL) == SQLITE_OK); // Stands in for SQLite's own rollback
@@ -225,16 +226,77 @@ static void test_commit_after_rollback(void) {
 // Without -q the log is never started, so logging and committing do nothing
 static void test_no_db(void) {
     const struct sockaddr_in addr = client();
-    log_query(NULL, "Blocked", NULL, NULL, &addr, 1, false);
+    log_query(OUTCOME_BLOCKED, NULL, NULL, &addr, 1, false);
     commit_queries();
     CHECK(query_log_commit_due() == 0);
     close_log();
+}
+
+// STATS
+// Each outcome adds to the query count and only its own stats, even without a database
+static void test_outcome_stats(void) {
+    const struct {
+        query_outcome outcome;
+        size_t resolved, cached, prefetched, blocked, local;
+    } cases[] = {
+        {.outcome = OUTCOME_RESOLVED, .resolved = 1},
+        {.outcome = OUTCOME_ANSWERED, .cached = 1},
+        {.outcome = OUTCOME_PREFETCHED, .cached = 1, .prefetched = 1}, // Prefetched answers also come from the cache
+        {.outcome = OUTCOME_BLOCKED, .blocked = 1},
+        {.outcome = OUTCOME_LOCAL, .local = 1},
+        {.outcome = OUTCOME_FAILED},
+        {.outcome = OUTCOME_REJECTED},
+        {.outcome = OUTCOME_MALFORMED},
+        {.outcome = OUTCOME_CHAOS},
+        {.outcome = OUTCOME_REFUSED},
+        {.outcome = OUTCOME_DUPLICATE},
+    };
+
+    const struct sockaddr_in addr = client();
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        const size_t queries = get_query_count();
+        const size_t resolved = get_resolve_count();
+        const size_t cached = get_cache_count();
+        const size_t prefetched = get_prefetch_count();
+        const size_t blocked = get_block_count();
+        const size_t local = get_local_count();
+
+        const int failures_before = failures;
+        log_query(cases[i].outcome, NULL, NULL, &addr, 1, false);
+        CHECK(get_query_count() - queries == 1);
+        CHECK(get_resolve_count() - resolved == cases[i].resolved);
+        CHECK(get_cache_count() - cached == cases[i].cached);
+        CHECK(get_prefetch_count() - prefetched == cases[i].prefetched);
+        CHECK(get_block_count() - blocked == cases[i].blocked);
+        CHECK(get_local_count() - local == cases[i].local);
+        if (failures > failures_before) fprintf(stderr, "  with outcome %d\n", cases[i].outcome);
+    }
+}
+
+// Only resolved and cached queries add to the average response times
+// The averages cover every query so far, so this has to run before any other test logs one
+static void test_response_time_stats(void) {
+    REQUIRE(get_query_count() == 0);
+
+    const struct sockaddr_in addr = client();
+    log_query(OUTCOME_RESOLVED, NULL, NULL, &addr, 40000000, false);
+    log_query(OUTCOME_ANSWERED, NULL, NULL, &addr, 1000000, false);
+    log_query(OUTCOME_PREFETCHED, NULL, NULL, &addr, 3000000, false);
+    log_query(OUTCOME_BLOCKED, NULL, NULL, &addr, 500, false);
+    log_query(OUTCOME_LOCAL, NULL, NULL, &addr, 500, false);
+    log_query(OUTCOME_FAILED, NULL, NULL, &addr, 500, false);
+
+    CHECK(get_avg_resolve_response_time() == 40000000);
+    CHECK(get_avg_cache_response_time() == 2000000);
 }
 
 int main(void) {
     const char *base = getenv("TMPDIR");
     snprintf(tmp_dir, sizeof tmp_dir, "%s/dns_query_log_XXXXXX", base && *base ? base : "/tmp");
     if (!mkdtemp(tmp_dir)) { perror("mkdtemp"); return 1; }
+
+    RUN(test_response_time_stats); // Has to be first
+    RUN(test_outcome_stats);
 
     RUN(test_dns_type_name);
     RUN(test_format_duration);

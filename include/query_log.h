@@ -5,9 +5,23 @@
 #include <netinet/in.h>
 #include <sqlite3.h>
 
+typedef enum {
+    OUTCOME_RESOLVED = 0,
+    OUTCOME_ANSWERED = 1,
+    OUTCOME_PREFETCHED = 2,
+    OUTCOME_BLOCKED = 3,
+    OUTCOME_LOCAL = 4,
+    OUTCOME_FAILED = 5,
+    OUTCOME_REJECTED = 6,
+    OUTCOME_MALFORMED = 7,
+    OUTCOME_CHAOS = 8,
+    OUTCOME_REFUSED = 9,
+    OUTCOME_DUPLICATE = 10
+} query_outcome;
+
 void query_log_close(void);
 int query_log_init(sqlite3 *db);
-void log_query(const char *colour, const char *status, const dns_question *question, const char *detail, const struct sockaddr_in *addr, const uint64_t elapsed, const bool verbose);
+void log_query(const query_outcome outcome, const dns_question *question, const char *detail, const struct sockaddr_in *addr, const uint64_t elapsed, const bool verbose);
 void commit_queries(void);
 time_t query_log_commit_due(void);
 

@@ -3,6 +3,7 @@
 #include "../src/chaos.c"
 #include "db.h"
 #include "harness.h"
+#include "query_log.h"
 
 #include <arpa/inet.h>
 #include <limits.h>
@@ -226,14 +227,14 @@ static void test_all_stats(void) {
     struct sockaddr_in addr = {.sin_family = AF_INET};
     inet_pton(AF_INET, "192.168.1.5", &addr.sin_addr);
     const dns_question q = {.name = "example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN};
-    log_query(NULL, "Answered", &q, "from cache", &addr, 1000000, false);
-    log_query(NULL, "Answered", &q, "from prefetch", &addr, 2000000, false);
-    log_query(NULL, "Answered", &q, "from cache", &addr, 3000000, false);
-    log_query(NULL, "Resolved", &q, NULL, &addr, 40000000, false);
-    log_query(NULL, "Blocked", &q, NULL, &addr, 1, false);
-    log_query(NULL, "Blocked", &q, "CNAME", &addr, 1, false);
-    log_query(NULL, "Local", &q, NULL, &addr, 1, false);
-    log_query(NULL, "Malformed", NULL, NULL, &addr, 1, false); // Only counted in the total
+    log_query(OUTCOME_ANSWERED, &q, "from cache", &addr, 1000000, false);
+    log_query(OUTCOME_PREFETCHED, &q, "from prefetch", &addr, 2000000, false);
+    log_query(OUTCOME_ANSWERED, &q, "from cache", &addr, 3000000, false);
+    log_query(OUTCOME_RESOLVED, &q, NULL, &addr, 40000000, false);
+    log_query(OUTCOME_BLOCKED, &q, NULL, &addr, 1, false);
+    log_query(OUTCOME_BLOCKED, &q, "CNAME", &addr, 1, false);
+    log_query(OUTCOME_LOCAL, &q, NULL, &addr, 1, false);
+    log_query(OUTCOME_MALFORMED, NULL, NULL, &addr, 1, false); // Only counted in the total
 
     dns_packet query = chaos_query("all.stats.server", DNS_TYPE_TXT);
     dns_packet reply = {0};

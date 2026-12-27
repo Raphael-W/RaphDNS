@@ -119,9 +119,6 @@ Written from scratch in C. Each query is checked against the blocklist, then loc
 - [ ] Implement QNAME minimisation, sending each server only as much of the name as it needs (RFC 9156)
 - [ ] Include an SOA record in blocked NXDOMAIN responses, so clients can cache them instead of asking again (RFC 2308)
 
-### Logging and storage
-- [ ] Consider updating the stats from `log_query` instead of individually in `network.c`
-
 ### CLI
 - [ ] Add a command to the CLI to analyse the saved queries (filter, dump to CSV etc.)
 - [ ] Add a CLI command to resolve a single domain (like `dig`)
