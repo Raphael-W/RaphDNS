@@ -2,8 +2,16 @@
 #include "helpers.h"
 
 #include <sqlite3.h>
+#include <stdlib.h>
+
+// Something that uses the database, and has to stop using it before it's closed
+typedef struct {
+    void (*close)(void);
+} db_module;
 
 static sqlite3 *db;
+static db_module *modules;
+static size_t module_count = 0;
 
 // Logs SQLite's most recent error message
 void log_db_error(void) {
@@ -11,10 +19,18 @@ void log_db_error(void) {
     log_message("SQLITE ERROR: ", LOG_RED, "%s", sqlite3_errmsg(db));
 }
 
-// Closes the database. Anything using it must finalise its statements first, or SQLite refuses to close it
+// Closes every registered module, then the database. Anything else using it must finalise its statements first, or SQLite
+// refuses to close it
 void close_db(void) {
+    for (size_t i = 0; i < module_count; i++) {
+        modules[i].close();
+    }
+    module_count = 0;
+    free(modules);
+
     if (sqlite3_close(db) != SQLITE_OK) log_db_error();
     db = NULL;
+    modules = NULL;
 }
 
 // Sets the pragmas for the connection
@@ -74,4 +90,23 @@ int db_commit(void) {
         if (exec_status != SQLITE_OK) log_db_error();
     }
     return exec_status;
+}
+
+// Calls init with the connection, and saves close to be called by close_db. init must clean up after itself if it fails
+// Returns true on success, otherwise closes the database (and every module already registered) and returns false
+bool db_register_module(int (*init)(sqlite3 *conn), void (*close)(void)) {
+    if (init(db) != SQLITE_OK) {
+        close_db();
+        return false;
+    }
+    db_module *new = realloc(modules, (module_count + 1) * sizeof (db_module));
+    if (!new) {
+        close();
+        close_db();
+        return false;
+    }
+    modules = new;
+    modules[module_count].close = close;
+    module_count++;
+    return true;
 }

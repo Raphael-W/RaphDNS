@@ -155,21 +155,12 @@ int main(int argc, char *argv[]) {
         printf("Failed to open database %s\n", cfg.database);
         return 1;
     }
-    if (popular_init(conn) != SQLITE_OK) {
-        close_db();
-        return 1;
-    }
-    if (cfg.query_log && query_log_init(conn) != SQLITE_OK) {
-        popular_close();
-        close_db();
-        return 1;
-    }
+    if (!db_register_module(popular_init, popular_close)) return 1;
+    if (cfg.query_log && !db_register_module(query_log_init, query_log_close)) return 1;
 
     // --- BEGIN LISTENING ---
     const int status = network_listen(&cfg, l, r);
 
-    query_log_close(); // Does nothing if query logging is off
-    popular_close();
     close_db();
     config_free(&cfg);
     return status;
