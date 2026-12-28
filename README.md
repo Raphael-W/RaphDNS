@@ -23,7 +23,7 @@ Built to be one of the fastest home DNS resolvers. Most home traffic is the same
 
 ## Smart prefetching
 
-Home traffic is repetitive: the same devices ask for the same names all day. RaphDNS learns which ones matter and keeps them cached, so the answer is usually ready before it's asked for. On a real home network running RaphDNS, **65%** of queries are answered from the cache (excluding local and blocked domains).
+Home traffic is repetitive: the same devices ask for the same names all day. RaphDNS learns which ones matter and keeps them cached, so the answer is usually ready before it's asked for. On a real home network running RaphDNS, **70%** of queries are answered from the cache (excluding local and blocked domains).
 
 - **Popular domains:** the 300 most popular names are refreshed just before they expire
 - **Refresh on use:** any name queried in the last 10% of its TTL is answered from the cache, then refreshed in the background
@@ -41,12 +41,12 @@ Measured on an Apple M4 Pro with the client and server on the same machine, over
 
 These are best-case figures: nearly all queries are cache hits for 20 domains, with no network between client and server.
 
-In real use on a Raspberry Pi on a home network (>65 hours and >115,000 queries):
-- **45.0%** of queries were prefetched (popular domains)
-- **14.8%** were answered from the regular cache.
-- **30.3%** needed resolving
-- **9.1%** were blocked.
-- **0.8%** were from local + other
+In real use on a Raspberry Pi on a home network (>10 days and >1M queries):
+- **45.1%** of queries were prefetched (popular domains)
+- **18.7%** were answered from the regular cache.
+- **27.2%** needed resolving
+- **8.3%** were blocked.
+- **0.7%** were from local + other
 
 ## Getting started
 
