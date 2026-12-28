@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 
 #include "blocklist.h"
+#include "cache.h"
 #include "config.h"
 #include "local.h"
 #include "network.h"
@@ -157,6 +158,7 @@ int main(int argc, char *argv[]) {
     }
     if (!db_register_module(popular_init, popular_close)) return 1;
     if (cfg.query_log && !db_register_module(query_log_init, query_log_close)) return 1;
+    if (!db_register_module(cache_init, cache_close)) return 1;
 
     // --- BEGIN LISTENING ---
     const int status = network_listen(&cfg, l, r);

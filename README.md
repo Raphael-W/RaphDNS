@@ -8,6 +8,7 @@ Built to be one of the fastest home DNS resolvers. Most home traffic is the same
 
 **Fast**
 - Prefetches the names your home uses most, so they're answered from the cache
+- Saves the cache on shutdown and reloads it at startup, so it doesn't start cold
 - Light enough for a Raspberry Pi, using only ~20MB of memory
 
 **Private and secure**
@@ -105,7 +106,6 @@ Written from scratch in C. Each query is checked against the blocklist, then loc
 ### Caching
 - [ ] Serve stale answers when upstream servers can't be reached (RFC 8767)
 - [ ] Prime the root NS records into the cache at startup, so `dig +trace` works (RFC 8109)
-- [ ] Save the cache to a file on exit and reload it at startup, to avoid cold starts
 - [ ] Coalesce requests, so clients asking the same uncached question share one resolution instead of each starting their own
 - [ ] Add predictive prefetching, refreshing names before they are expected to be queried
 

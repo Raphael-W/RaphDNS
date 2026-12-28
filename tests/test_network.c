@@ -1,7 +1,25 @@
 // network.c's only public function runs the server loop, so its helpers are static.
 // Including the source gives this test access to them; dnscore's copy of network.o is never linked in,
 // as nothing here needs a symbol from it
+// Its recvfrom calls go through test_recvfrom, so a test can stand in for a nameserver without binding port 53
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+static in_port_t fake_server_port; // In network byte order, or 0 for none
+
+// Like recvfrom, but packets from fake_server_port look like they came from port 53
+static ssize_t test_recvfrom(const int sock, void *buf, const size_t len, const int flags, struct sockaddr *from, socklen_t *from_len) {
+    const ssize_t n = recvfrom(sock, buf, len, flags, from, from_len);
+    struct sockaddr_in *in = (struct sockaddr_in *)from;
+    if (n >= 0 && fake_server_port && in->sin_port == fake_server_port) in->sin_port = htons(53);
+    return n;
+}
+
+#define recvfrom test_recvfrom
 #include "../src/network.c"
+#undef recvfrom
+
 #include "harness.h"
 
 #include <limits.h>
@@ -178,21 +196,28 @@ static void test_make_addr(void) {
 }
 
 // BLOCKING
-// A CNAME pointing to a blocked domain blocks the reply, so blocklists can't be dodged with an alias
-static void test_reply_is_blocked(void) {
+// Returns a blocklist holding just ads.example.com, or NULL on failure
+static blocklist *ads_blocklist(void) {
     char dir[PATH_MAX];
     const char *base = getenv("TMPDIR");
-    snprintf(dir, sizeof dir, "%s/dns_network_XXXXXX", base && *base ? base : "/tmp");
-    if (!mkdtemp(dir)) { perror("mkdtemp"); CHECK(false); return; }
+    if (!FORMAT(dir, "%s/dns_network_XXXXXX", base && *base ? base : "/tmp")) return NULL;
+    if (!mkdtemp(dir)) { perror("mkdtemp"); return NULL; }
     char path[PATH_MAX];
-    if (!FORMAT(path, "%s/list.txt", dir)) { rmdir(dir); CHECK(!"path too long"); return; }
+    if (!FORMAT(path, "%s/list.txt", dir)) { rmdir(dir); return NULL; }
     FILE *f = fopen(path, "w");
     if (f) { fputs("ads.example.com\n", f); fclose(f); }
 
     blocklist *l = blocklist_create(8);
-    blocklist_load(path, l);
+    if (l) blocklist_load(path, l);
     unlink(path);
     rmdir(dir);
+    return l;
+}
+
+// A CNAME pointing to a blocked domain blocks the reply, so blocklists can't be dodged with an alias
+static void test_reply_is_blocked(void) {
+    blocklist *l = ads_blocklist();
+    REQUIRE(l);
 
     dns_packet p = response();
     dns_record to_blocked = record("www.example.com", DNS_TYPE_CNAME, (uint8_t *)ADS_EXAMPLE_COM, sizeof ADS_EXAMPLE_COM);
@@ -209,6 +234,194 @@ static void test_reply_is_blocked(void) {
     p.answers = &a;
     CHECK(!reply_is_blocked(&p, l));
 
+    blocklist_free(l);
+}
+
+// Caches one CNAME or A record under name
+static void cache_record_for(cache *c, const char *name, const uint16_t type, const uint8_t *rdata, const uint16_t rdlength) {
+    dns_record answer = record(name, type, (uint8_t *)rdata, rdlength);
+    dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 1, .answers = &answer, .question = {.type = type, .class = DNS_CLASS_IN}};
+    strncpy(p.question.name, name, sizeof p.question.name - 1);
+    cache_insert(c, &p, "", false);
+}
+
+// Returns a socket on a free localhost port, with its address in *addr, or -1 on failure
+static int local_socket(struct sockaddr_in *addr) {
+    const int sock = open_listener(0, "127.0.0.1");
+    socklen_t len = sizeof *addr;
+    if (sock >= 0 && getsockname(sock, (struct sockaddr *)addr, &len) < 0) { close(sock); return -1; }
+    return sock;
+}
+
+// Waits up to a second for a packet, so a test that goes wrong fails instead of hanging
+static bool wait_readable(const int sock) {
+    struct pollfd fd = {.fd = sock, .events = POLLIN};
+    return poll(&fd, 1, 1000) == 1;
+}
+
+// Receives and parses a reply into *p, which has to be freed if this returns true
+static bool receive_reply(const int sock, dns_packet *p) {
+    uint8_t buf[BUF_SIZE];
+    if (!wait_readable(sock)) return false;
+    const ssize_t n = recv(sock, buf, sizeof buf, 0);
+    *p = (dns_packet){0};
+    if (n >= 0 && parse_dns_packet(buf, n, p) >= 0) return true;
+    free_dns_packet(p);
+    return false;
+}
+
+// Asks handle_client for www.example.com A, with c as the cache. Returns whether it replied, with the reply in *out
+static bool ask_client_handler(cache *c, blocklist *bl, dns_packet *out) {
+    config cfg;
+    if (!config_init(&cfg)) return false;
+    local_records *locals = local_records_create(1);
+    popular_counts qc = popular_counts_create(8);
+    struct sockaddr_in server_addr, client_addr;
+    const int server = local_socket(&server_addr);
+    const int client = local_socket(&client_addr);
+    const int upstream = open_upstream();
+
+    const dns_packet query = {.id = 0x1234, .qd_count = 1, // No RD, so nothing is ever sent upstream
+                              .question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN}};
+    uint8_t buf[512];
+    const int len = create_dns_packet(buf, sizeof buf, &query);
+    bool replied = false;
+    if (locals && server >= 0 && client >= 0 && upstream >= 0 && len > 0 &&
+        sendto(client, buf, len, 0, (struct sockaddr *)&server_addr, sizeof server_addr) == len && wait_readable(server)) {
+        handle_client(server, upstream, c, &qc, bl, locals, &cfg);
+        replied = receive_reply(client, out);
+    }
+
+    if (server >= 0) close(server);
+    if (client >= 0) close(client);
+    if (upstream >= 0) close(upstream);
+    popular_counts_free(&qc);
+    if (locals) local_records_free(locals);
+    config_free(&cfg);
+    return replied;
+}
+
+// Entries loaded from the database may have been cached before their target was added to the blocklist
+static void test_cached_cname_to_blocked(void) {
+    blocklist *l = ads_blocklist();
+    REQUIRE(l);
+    cache c = cache_create(8);
+    cache_record_for(&c, "www.example.com", DNS_TYPE_CNAME, ADS_EXAMPLE_COM, sizeof ADS_EXAMPLE_COM);
+    cache_record_for(&c, "ads.example.com", DNS_TYPE_A, IP, 4);
+
+    dns_packet p;
+    const bool replied = ask_client_handler(&c, l, &p);
+    CHECK(replied);
+    if (replied) {
+        CHECK(p.id == 0x1234);
+        CHECK(p.rcode == DNS_RCODE_NXDOMAIN);
+        CHECK(p.an_count == 0);
+        free_dns_packet(&p);
+    }
+    cache_free(&c);
+    blocklist_free(l);
+}
+
+static void test_cached_cname_to_allowed(void) {
+    blocklist *l = ads_blocklist();
+    REQUIRE(l);
+    cache c = cache_create(8);
+    cache_record_for(&c, "www.example.com", DNS_TYPE_CNAME, CDN_EXAMPLE_NET, sizeof CDN_EXAMPLE_NET);
+    cache_record_for(&c, "cdn.example.net", DNS_TYPE_A, IP, 4);
+
+    dns_packet p;
+    const bool replied = ask_client_handler(&c, l, &p);
+    CHECK(replied);
+    if (replied) {
+        CHECK(p.rcode == DNS_RCODE_NOERROR);
+        CHECK(p.an_count == 2);
+        free_dns_packet(&p);
+    }
+    cache_free(&c);
+    blocklist_free(l);
+}
+
+// Plays the nameserver for a client's lookup of www.example.com A, replying with just a CNAME to cdn.example.net, so the
+// rest of the answer comes from c. Returns whether the client got a reply, with it in *out
+static bool ask_upstream_handler(cache *c, blocklist *bl, dns_packet *out) {
+    struct sockaddr_in upstream_addr, nameserver_addr, client_addr, server_addr;
+    const int upstream = local_socket(&upstream_addr);
+    const int nameserver = local_socket(&nameserver_addr);
+    const int client = local_socket(&client_addr);
+    const int server = local_socket(&server_addr);
+
+    const dns_question question = {.name = "www.example.com", .type = DNS_TYPE_A, .class = DNS_CLASS_IN};
+    const pending_query q = {.client = client_addr, .client_id = 0x1234, .client_len = sizeof client_addr, .client_limit = 512,
+                             .question = question, .original = question, .start_time = now_nanos()};
+    const int id = pending_add(&q);
+    bool replied = false;
+    if (upstream >= 0 && nameserver >= 0 && client >= 0 && server >= 0 && id >= 0) {
+        pending_query *pq = pending_find(id);
+        strcpy(pq->servers[0], "127.0.0.1");
+        pq->server_count = 1;
+        pq->current = 0;
+
+        dns_record cname = record("www.example.com", DNS_TYPE_CNAME, (uint8_t *)CDN_EXAMPLE_NET, sizeof CDN_EXAMPLE_NET);
+        const dns_packet reply = {.id = id, .qr = 1, .aa = 1, .qd_count = 1, .an_count = 1, .answers = &cname, .question = question};
+        uint8_t buf[512];
+        const int len = create_dns_packet(buf, sizeof buf, &reply);
+        fake_server_port = nameserver_addr.sin_port;
+        if (len > 0 && sendto(nameserver, buf, len, 0, (struct sockaddr *)&upstream_addr, sizeof upstream_addr) == len &&
+            wait_readable(upstream)) {
+            bool rescan = false;
+            handle_upstream(upstream, server, c, bl, &rescan);
+            replied = receive_reply(client, out);
+        }
+        fake_server_port = 0;
+
+        pq = pending_find_question(&question); // Only still there if something went wrong
+        if (pq) pending_remove(pq);
+    }
+
+    if (upstream >= 0) close(upstream);
+    if (nameserver >= 0) close(nameserver);
+    if (client >= 0) close(client);
+    if (server >= 0) close(server);
+    return replied;
+}
+
+// The nameserver's own reply looks fine, and the blocked name is only in the part of the chain that was cached
+static void test_new_cname_to_cached_blocked(void) {
+    blocklist *l = ads_blocklist();
+    REQUIRE(l);
+    cache c = cache_create(8);
+    cache_record_for(&c, "cdn.example.net", DNS_TYPE_CNAME, ADS_EXAMPLE_COM, sizeof ADS_EXAMPLE_COM);
+    cache_record_for(&c, "ads.example.com", DNS_TYPE_A, IP, 4);
+
+    dns_packet p;
+    const bool replied = ask_upstream_handler(&c, l, &p);
+    CHECK(replied);
+    if (replied) {
+        CHECK(p.id == 0x1234);
+        CHECK(p.rcode == DNS_RCODE_NXDOMAIN);
+        CHECK(p.an_count == 0);
+        CHECK(strcmp(p.question.name, "www.example.com") == 0);
+        free_dns_packet(&p);
+    }
+    cache_free(&c);
+    blocklist_free(l);
+}
+
+static void test_new_cname_to_cached_allowed(void) {
+    blocklist *l = ads_blocklist();
+    REQUIRE(l);
+    cache c = cache_create(8);
+    cache_record_for(&c, "cdn.example.net", DNS_TYPE_A, IP, 4);
+
+    dns_packet p;
+    const bool replied = ask_upstream_handler(&c, l, &p);
+    CHECK(replied);
+    if (replied) {
+        CHECK(p.rcode == DNS_RCODE_NOERROR);
+        CHECK(p.an_count == 2);
+        free_dns_packet(&p);
+    }
+    cache_free(&c);
     blocklist_free(l);
 }
 
@@ -369,6 +582,10 @@ int main(void) {
     RUN(test_from_server);
     RUN(test_make_addr);
     RUN(test_reply_is_blocked);
+    RUN(test_cached_cname_to_blocked);
+    RUN(test_cached_cname_to_allowed);
+    RUN(test_new_cname_to_cached_blocked);
+    RUN(test_new_cname_to_cached_allowed);
 
     RUN(test_refetch_sends_expiring);
     RUN(test_refetch_once_per_expiry);

@@ -2,6 +2,7 @@
 #define DNS_CACHE_H
 #include <stdint.h>
 #include <time.h>
+#include <sqlite3.h>
 
 #include "packet.h"
 
@@ -48,6 +49,11 @@ typedef struct cache {
     size_t bucket_count;
     size_t entry_count;
 } cache;
+
+void cache_close(void);
+int cache_init(sqlite3 *conn);
+bool cache_save(const cache *c);
+int cache_load(cache *c);
 
 cache cache_create(size_t bucket_count);
 void resize_cache(cache *c, size_t new_count);

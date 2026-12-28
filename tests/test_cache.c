@@ -1,4 +1,5 @@
 #include "cache.h"
+#include "db.h"
 #include "harness.h"
 #include "helpers.h"
 
@@ -590,7 +591,235 @@ static void test_manual_resize_keeps_entries(void) {
     cache_free(&c);
 }
 
+// SAVE AND LOAD
+static sqlite3 *conn; // Where entries are saved. Kept in memory, so there's nothing to clean up
+
+static bool run_sql(const char *sql) {
+    return sqlite3_exec(conn, sql, NULL, NULL, NULL) == SQLITE_OK;
+}
+
+// Moves every saved expiry by the given number of seconds, as if the clock had moved the other way since saving
+static bool shift_expiries(const int seconds) {
+    char sql[64];
+    return FORMAT(sql, "UPDATE cache SET expires_at = expires_at + (%d);", seconds) && run_sql(sql);
+}
+
+// Returns the entry stored under exactly this name and type, or NULL
+static const cache_entry *find_entry(const cache *c, const char *name, const uint16_t type) {
+    for (size_t i = 0; i < c->bucket_count; i++) {
+        for (const cache_entry *e = c->buckets[i]; e; e = e->next) {
+            if (strcmp(e->name, name) == 0 && e->type == type) return e;
+        }
+    }
+    return NULL;
+}
+
+// Returns whether actual is expected, or up to 2 below it, as the clock can tick during a test
+static bool roughly(const time_t actual, const time_t expected) {
+    return actual <= expected && actual >= expected - 2;
+}
+
+static void test_save_then_load_keeps_every_record(void) {
+    cache saved = cache_create(8);
+    dns_record answers[] = {record("example.com", DNS_TYPE_A, 300, IP_1, 4),
+                            record("example.com", DNS_TYPE_A, 300, IP_2, 4),
+                            record("example.com", DNS_TYPE_A, 300, IP_3, 4)};
+    const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 3, .answers = answers,
+                          .question = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN)};
+    cache_insert(&saved, &p, "", false);
+    insert_a(&saved, "example.org", 300, true, IP_2, "");
+    REQUIRE(cache_save(&saved));
+
+    cache loaded = cache_create(8);
+    CHECK(cache_load(&loaded) == 2);
+    CHECK(loaded.entry_count == 2);
+    CHECK(lookup_a_is(&loaded, "example.org", IP_2));
+
+    // The records can come back in any order
+    const cache_entry *e = find_entry(&loaded, "example.com", DNS_TYPE_A);
+    CHECK(e && e->record_count == 3);
+    const uint8_t *ips[] = {IP_1, IP_2, IP_3};
+    for (size_t i = 0; i < 3; i++) {
+        int found = 0;
+        for (size_t j = 0; e && j < e->record_count; j++) {
+            const cache_record *r = &e->records[j];
+            if (r->type == DNS_TYPE_A && r->class == DNS_CLASS_IN && r->rdlength == 4 && memcmp(r->rdata, ips[i], 4) == 0) found++;
+        }
+        CHECK(found == 1);
+    }
+    cache_free(&saved);
+    cache_free(&loaded);
+}
+
+static void test_negative_entry_round_trips(void) {
+    cache saved = cache_create(8);
+    insert_nxdomain(&saved, "nope.example.com", false);
+    REQUIRE(cache_save(&saved));
+
+    cache loaded = cache_create(8);
+    CHECK(cache_load(&loaded) >= 1);
+    const dns_question q = make_question("nope.example.com", DNS_TYPE_A, DNS_CLASS_IN);
+    dns_packet out = {0};
+    const bool hit = cache_lookup(&loaded, &q, &out, NULL, true);
+    CHECK(hit);
+    if (hit) {
+        CHECK(out.rcode == DNS_RCODE_NXDOMAIN);
+        CHECK(out.an_count == 0 && out.ns_count == 1);
+        if (out.ns_count == 1) {
+            CHECK(out.authority[0].type == DNS_TYPE_SOA);
+            CHECK(strcmp(out.authority[0].name, "example.com") == 0); // From soa_name
+            CHECK(out.authority[0].rdlength == sizeof SOA && memcmp(out.authority[0].rdata, SOA, sizeof SOA) == 0);
+        }
+        free_dns_packet(&out);
+    }
+    cache_free(&saved);
+    cache_free(&loaded);
+}
+
+static void test_trust_and_prefetched_round_trip(void) {
+    cache saved = cache_create(8);
+    insert_a(&saved, "aa.com", 300, true, IP_1, "");
+    insert_a(&saved, "non-aa.com", 300, false, IP_1, "");
+    dns_record answer = record("prefetched.com", DNS_TYPE_A, 300, IP_1, 4);
+    const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 1, .answers = &answer,
+                          .question = make_question("prefetched.com", DNS_TYPE_A, DNS_CLASS_IN)};
+    cache_insert(&saved, &p, "", true);
+    REQUIRE(cache_save(&saved));
+
+    cache loaded = cache_create(8);
+    CHECK(cache_load(&loaded) == 3);
+    const cache_entry *aa = find_entry(&loaded, "aa.com", DNS_TYPE_A);
+    const cache_entry *non_aa = find_entry(&loaded, "non-aa.com", DNS_TYPE_A);
+    const cache_entry *prefetched = find_entry(&loaded, "prefetched.com", DNS_TYPE_A);
+    CHECK(aa && aa->trust == TRUST_ANSWER_AUTHORITATIVE && !aa->prefetched);
+    CHECK(non_aa && non_aa->trust == TRUST_ANSWER_NON_AUTHORITATIVE && !non_aa->prefetched);
+    CHECK(prefetched && prefetched->prefetched);
+    cache_free(&saved);
+    cache_free(&loaded);
+}
+
+// Empty rdata is a NULL pointer in the cache, which mustn't be saved as NULL
+static void test_empty_rdata_round_trips(void) {
+    cache saved = cache_create(8);
+    dns_record answer = record("example.com", DNS_TYPE_TXT, 300, NULL, 0);
+    const dns_packet p = {.qr = 1, .aa = 1, .qd_count = 1, .an_count = 1, .answers = &answer,
+                          .question = make_question("example.com", DNS_TYPE_TXT, DNS_CLASS_IN)};
+    cache_insert(&saved, &p, "", false);
+    REQUIRE(cache_save(&saved));
+
+    cache loaded = cache_create(8);
+    CHECK(cache_load(&loaded) == 1);
+    const cache_entry *e = find_entry(&loaded, "example.com", DNS_TYPE_TXT);
+    CHECK(e && e->record_count == 1 && e->records[0].rdlength == 0);
+    cache_free(&saved);
+    cache_free(&loaded);
+}
+
+static void test_load_skips_expired(void) {
+    cache saved = cache_create(8);
+    insert_a(&saved, "short.com", 60, true, IP_1, "");
+    insert_a(&saved, "long.com", 3600, true, IP_2, "");
+    REQUIRE(cache_save(&saved) && shift_expiries(-120));
+
+    cache loaded = cache_create(8);
+    CHECK(cache_load(&loaded) == 1);
+    CHECK(!lookup_hits(&loaded, "short.com", DNS_TYPE_A));
+    CHECK(lookup_a_is(&loaded, "long.com", IP_2));
+    cache_free(&saved);
+    cache_free(&loaded);
+}
+
+// Clients see the time left, but the entry keeps its original TTL, so prefetching knows how much of it has gone
+static void test_load_keeps_original_ttl(void) {
+    cache saved = cache_create(8);
+    insert_a(&saved, "example.com", 300, true, IP_1, "");
+    REQUIRE(cache_save(&saved) && shift_expiries(-200));
+
+    cache loaded = cache_create(8);
+    CHECK(cache_load(&loaded) == 1);
+    const cache_entry *e = find_entry(&loaded, "example.com", DNS_TYPE_A);
+    CHECK(e && e->ttl == 300);
+    CHECK(e && roughly(e->records[0].ttl, 100));
+    CHECK(e && roughly(e->expires_at - now_seconds(), 100));
+
+    const dns_question q = make_question("example.com", DNS_TYPE_A, DNS_CLASS_IN);
+    CHECK(cache_lookup_ttl_fraction_remaining(&loaded, &q) < 0.34);
+    cache_free(&saved);
+    cache_free(&loaded);
+}
+
+// If the clock went backwards, there would seem to be more time left than the entry ever had
+static void test_load_caps_time_left_at_ttl(void) {
+    cache saved = cache_create(8);
+    insert_a(&saved, "example.com", 300, true, IP_1, "");
+    REQUIRE(cache_save(&saved) && shift_expiries(5000));
+
+    cache loaded = cache_create(8);
+    CHECK(cache_load(&loaded) == 1);
+    const cache_entry *e = find_entry(&loaded, "example.com", DNS_TYPE_A);
+    CHECK(e && e->ttl == 300);
+    CHECK(e && roughly(e->records[0].ttl, 300));
+    CHECK(e && roughly(e->expires_at - now_seconds(), 300));
+    cache_free(&saved);
+    cache_free(&loaded);
+}
+
+// Entries no longer in the cache mustn't be left behind in the database
+static void test_save_replaces_old_entries(void) {
+    cache old = cache_create(8);
+    insert_a(&old, "old.com", 300, true, IP_1, "");
+    REQUIRE(cache_save(&old));
+
+    cache new = cache_create(8);
+    insert_a(&new, "new.com", 300, true, IP_2, "");
+    REQUIRE(cache_save(&new));
+    REQUIRE(cache_save(&new)); // Saving again mustn't duplicate anything
+
+    cache loaded = cache_create(8);
+    CHECK(cache_load(&loaded) == 1);
+    CHECK(!lookup_hits(&loaded, "old.com", DNS_TYPE_A));
+    CHECK(lookup_a_is(&loaded, "new.com", IP_2)); // Only matches exactly one record
+    cache_free(&old);
+    cache_free(&new);
+    cache_free(&loaded);
+}
+
+// If an insert fails, the old entries are kept and the next save still works
+static void test_failed_save_keeps_old_entries(void) {
+    cache old = cache_create(8);
+    insert_a(&old, "old.com", 300, true, IP_1, "");
+    REQUIRE(cache_save(&old));
+
+    REQUIRE(run_sql("CREATE TRIGGER fail BEFORE INSERT ON cache BEGIN SELECT RAISE(ABORT, 'test failure'); END;"));
+    cache new = cache_create(8);
+    insert_a(&new, "new.com", 300, true, IP_2, "");
+    CHECK(!cache_save(&new));
+    CHECK(sqlite3_get_autocommit(conn) != 0); // No transaction left open
+
+    cache loaded = cache_create(8);
+    CHECK(cache_load(&loaded) == 1);
+    CHECK(lookup_a_is(&loaded, "old.com", IP_1));
+
+    REQUIRE(run_sql("DROP TRIGGER fail;"));
+    CHECK(cache_save(&new));
+    cache_free(&old);
+    cache_free(&new);
+    cache_free(&loaded);
+}
+
+// The first run has nothing saved, which isn't an error
+static void test_load_empty_loads_nothing(void) {
+    REQUIRE(run_sql("DELETE FROM cache;"));
+    cache c = cache_create(8);
+    CHECK(cache_load(&c) == 0);
+    CHECK(c.entry_count == 0);
+    cache_free(&c);
+}
+
 int main(void) {
+    conn = open_db(":memory:");
+    if (!conn || cache_init(conn) != SQLITE_OK) return 1;
+
     RUN(test_create_cache);
     RUN(test_free_empties_cache);
 
@@ -639,6 +868,20 @@ int main(void) {
     RUN(test_grows_when_load_factor_reached);
     RUN(test_entries_found_after_resize);
     RUN(test_manual_resize_keeps_entries);
+
+    RUN(test_save_then_load_keeps_every_record);
+    RUN(test_negative_entry_round_trips);
+    RUN(test_trust_and_prefetched_round_trip);
+    RUN(test_empty_rdata_round_trips);
+    RUN(test_load_skips_expired);
+    RUN(test_load_keeps_original_ttl);
+    RUN(test_load_caps_time_left_at_ttl);
+    RUN(test_save_replaces_old_entries);
+    RUN(test_failed_save_keeps_old_entries);
+    RUN(test_load_empty_loads_nothing);
+
+    cache_close();
+    close_db();
 
     printf("\n%d/%d checks passed\n", checks - failures, checks);
     return failures ? 1 : 0;

@@ -365,10 +365,19 @@ static void handle_client(int sock, int sock_up, cache *c, popular_counts *qc, b
                 if (cache_lookup_ttl_fraction_remaining(c, &packet.question) <= EXPIRING_THRESHOLD && !pending_find_question(&packet.question) && packet.rd != 0) { // Expiring soon
                     prefetch = true;
                 }
-                response_length = write_reply(response_buf, client_limit(&packet), reply);
+                // Checked here too, as the blocklist may have changed since the entry was saved to the database
+                const bool blocked = reply_is_blocked(&cached, bl);
+                if (blocked) {
+                    prefetch = false;
+                    response_length = make_error(&packet, DNS_RCODE_NXDOMAIN, response_buf, sizeof response_buf);
+                } else {
+                    response_length = write_reply(response_buf, client_limit(&packet), reply);
+                }
                 free_dns_packet(&cached);
                 if (response_length > 0) {
-                    if (prefetched) {
+                    if (blocked) {
+                        log_query(OUTCOME_BLOCKED, &packet.question, "CNAME", &client, now_nanos() - start_time, verbose);
+                    } else if (prefetched) {
                         log_query(OUTCOME_PREFETCHED, &packet.question, "from prefetch", &client, now_nanos() - start_time, verbose);
                     } else {
                         log_query(OUTCOME_ANSWERED, &packet.question, "from cache", &client, now_nanos() - start_time, verbose);
@@ -468,6 +477,14 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, blockli
 
         if (step == RESOLVE_SEND) send_to_server(sock_up, next_ip, out, out_len);
 
+        // The end of a CNAME chain can come from the cache, so it hasn't been checked yet
+        else if (step == RESOLVE_DONE && reply_is_blocked(&reply, bl)) {
+            if (!q->background_refresh) {
+                log_query(OUTCOME_BLOCKED, &q->original, "CNAME", &q->client, now_nanos() - q->start_time, verbose);
+            }
+            fail_query(sock, q, DNS_RCODE_NXDOMAIN, NULL);
+        }
+
         else if (step == RESOLVE_DONE) {
             resolver_add_cnames(q, &reply);
             strip_opt(&reply);
@@ -539,6 +556,10 @@ int network_listen(const config *cfg, blocklist *bl, local_records *l_records) {
     if (c.bucket_count == 0) {
         fprintf(stderr, "Failed to allocate cache\n");
         return 1;
+    }
+
+    if (cache_load(&c) < 0) {
+        log_message("ERROR: ", LOG_YELLOW, "%s", "Failed to load saved cache");
     }
 
     popular_counts qc = popular_counts_create(8);
@@ -614,7 +635,10 @@ int network_listen(const config *cfg, blocklist *bl, local_records *l_records) {
         expire_pending(&c, sock, sock_up, now_seconds());
     }
 
-    save_query_counts(&qc);
+    save_query_counts(&qc); // Also commits any pending queries, which has to happen before cache_save
+    if (!cache_save(&c)) {
+        log_message("ERROR: ", LOG_YELLOW, "%s", "Failed to save cache to disk");
+    }
     close(sock);
     close(sock_up);
     free(h.questions);

@@ -1,14 +1,211 @@
 #include "cache.h"
 #include "helpers.h"
 #include "packet.h"
+#include "db.h"
 
 #include <ctype.h>
 #include <string.h>
+#include <sqlite3.h>
 
 #define MAX_LOAD_FACTOR 0.75
 #define MAX_ENTRY_COUNT 10000
 #define MAX_CNAME_REFERRALS 12
 #define TTL_MAX 86400
+
+static sqlite3 *db;
+static sqlite3_stmt *insert_stmt;
+
+static void cache_free_records(cache_record *records, uint16_t count);
+static const cache_entry *cache_entry_lookup(cache *c, const dns_question *q);
+static void cache_entry_insert(cache *c, const dns_question *q, cache_record *r, size_t record_count, cache_trust_level trust, cache_record_kind kind, bool prefetched, const char *soa_name);
+static int record_to_cache(cache_record *dest, const dns_record *src);
+
+// === DB ===
+
+// Stops using the database, without closing it. Does nothing if it was never opened
+void cache_close(void) {
+    sqlite3_finalize(insert_stmt);
+    insert_stmt = NULL;
+    db = NULL;
+}
+
+// Creates the cache table if it doesn't exist yet, then gets ready to save entries to conn
+// Returns SQLITE_OK on success, otherwise the SQLite error code. Never closes conn, as the caller owns it
+int cache_init(sqlite3 *conn) {
+    db = conn;
+    int exec_status = SQLITE_OK;
+
+    exec_status = db_begin();
+    if (exec_status != SQLITE_OK) {
+        cache_close();
+        return exec_status;
+    }
+    const char* sql =
+        "CREATE TABLE IF NOT EXISTS cache (" // One row per record
+            "id           INTEGER PRIMARY KEY,"
+            "domain       TEXT    NOT NULL,"
+            "type         INTEGER NOT NULL,"
+            "class        INTEGER NOT NULL,"
+            "ttl          INTEGER NOT NULL,"  // The entry's original TTL, not what's left of it
+            "expires_at   INTEGER NOT NULL,"  // Unix time in seconds
+            "soa_name     TEXT,"              // NULL for positive entries
+            "trust        INTEGER NOT NULL,"
+            "kind         INTEGER NOT NULL,"
+            "prefetched   INTEGER NOT NULL,"
+            "record_type  INTEGER NOT NULL,"  // Differs from type in negative entries, which hold an SOA
+            "rdata        BLOB    NOT NULL);";
+
+    exec_status = sqlite3_exec(db, sql, NULL, NULL, NULL);
+    if (exec_status != SQLITE_OK) {
+        log_db_error();
+        db_rollback();
+        cache_close();
+        return exec_status;
+    }
+
+    exec_status = db_commit();
+    if (exec_status != SQLITE_OK) {
+        db_rollback();
+        cache_close();
+        return exec_status;
+    }
+
+    const char* insert_statement_sql =
+        "INSERT INTO cache (domain, type, class, ttl, expires_at, soa_name, trust, kind, prefetched, record_type, rdata)"
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+    int prep_status = sqlite3_prepare_v2(db, insert_statement_sql, -1, &insert_stmt, NULL);
+    if (prep_status != SQLITE_OK) {
+        log_db_error();
+        cache_close();
+    }
+    return prep_status;
+}
+
+// Replaces the entries saved in the database with those in c, skipping any that have expired
+// Fails if a transaction is already open. Returns whether they were saved, leaving the old ones in place if not
+bool cache_save(const cache *c) {
+    if (db_begin() != SQLITE_OK) return false;
+    if (sqlite3_exec(db, "DELETE FROM cache;", NULL, NULL, NULL) != SQLITE_OK) {
+        log_db_error();
+        db_rollback();
+        return false;
+    }
+    const time_t saved_at = time(NULL);
+    for (size_t i = 0; i < c->bucket_count; i++) {
+        for (const cache_entry *e = c->buckets[i]; e; e = e->next) {
+            if (e->expires_at < now_seconds()) continue;
+            // Saved as Unix time, as the monotonic clock can reset on reboot
+            const time_t expires_at = saved_at + (e->expires_at - now_seconds());
+
+            for (size_t j = 0; j < e->record_count; j++) {
+                const cache_record *r = &e->records[j];
+                sqlite3_bind_text(insert_stmt, 1, e->name, -1, SQLITE_STATIC);
+                sqlite3_bind_int(insert_stmt, 2, e->type);
+                sqlite3_bind_int(insert_stmt, 3, e->class);
+                sqlite3_bind_int64(insert_stmt, 4, e->ttl);
+                sqlite3_bind_int64(insert_stmt, 5, expires_at);
+                sqlite3_bind_text(insert_stmt, 6, e->soa_name, -1, SQLITE_STATIC);
+                sqlite3_bind_int(insert_stmt, 7, e->trust);
+                sqlite3_bind_int(insert_stmt, 8, e->kind);
+                sqlite3_bind_int(insert_stmt, 9, e->prefetched);
+                sqlite3_bind_int(insert_stmt, 10, r->type);
+                sqlite3_bind_blob(insert_stmt, 11, r->rdata ? (const void *)r->rdata : "", r->rdlength, SQLITE_STATIC);
+
+                if (sqlite3_step(insert_stmt) != SQLITE_DONE) {
+                    sqlite3_reset(insert_stmt);
+                    log_db_error();
+                    db_rollback();
+                    return false;
+                }
+                sqlite3_reset(insert_stmt);
+            }
+        }
+    }
+    if (db_commit() != SQLITE_OK) {
+        db_rollback();
+        return false;
+    }
+    return true;
+}
+
+// Adds the entries saved in the database to c, skipping any that have expired since
+// Returns how many were loaded, or -1 if the database can't be read. If memory runs out, keeps those loaded so far
+int cache_load(cache *c) {
+    int loaded = 0;
+    int step_status = SQLITE_OK;
+    sqlite3_stmt *select_stmt;
+    // Sorted so that each entry's records come out together, with the number of them on every row
+    const char *sql =
+        "SELECT domain, type, class, ttl, expires_at, soa_name, trust, kind, prefetched, record_type, rdata,"
+        "       COUNT(*) OVER (PARTITION BY domain, type, class) "
+        "FROM cache WHERE expires_at > ? ORDER BY domain, type, class;";
+    if (sqlite3_prepare_v2(db, sql, -1, &select_stmt, NULL) != SQLITE_OK) {
+        log_db_error();
+        return -1;
+    }
+    const time_t now = time(NULL);
+    sqlite3_bind_int64(select_stmt, 1, now);
+
+    for (;;) {
+        step_status = sqlite3_step(select_stmt);
+        if (step_status != SQLITE_ROW) break;
+
+        dns_question q = {.type = sqlite3_column_int(select_stmt, 1), .class = sqlite3_column_int(select_stmt, 2)};
+        strncpy(q.name, (const char *)sqlite3_column_text(select_stmt, 0), sizeof q.name - 1);
+
+        char soa_name[256] = {0};
+        const char *soa_text = (const char *)sqlite3_column_text(select_stmt, 5);
+        const bool has_soa = soa_text != NULL;
+        if (has_soa) strncpy(soa_name, soa_text, sizeof soa_name - 1);
+
+        const uint32_t ttl = sqlite3_column_int64(select_stmt, 3);
+        const time_t time_left = sqlite3_column_int64(select_stmt, 4) - now;
+        const uint32_t ttl_left = time_left < ttl ? time_left : ttl; // In case the clock has gone backwards
+        const cache_trust_level trust = sqlite3_column_int(select_stmt, 6);
+        const cache_record_kind kind = sqlite3_column_int(select_stmt, 7);
+        const bool prefetched = sqlite3_column_int(select_stmt, 8);
+
+        const size_t record_count = sqlite3_column_int64(select_stmt, 11);
+        cache_record *records = calloc(record_count, sizeof *records);
+        if (!records) break; // Out of memory
+
+        // The first record is on the current row, and the rest are on the rows after it
+        size_t n = 0;
+        while (n < record_count) {
+            if (n > 0) {
+                step_status = sqlite3_step(select_stmt);
+                if (step_status != SQLITE_ROW) break;
+            }
+            const dns_record record = {
+                .type = sqlite3_column_int(select_stmt, 9),
+                .class = q.class,
+                .ttl = ttl_left,
+                .rdata = (uint8_t *)sqlite3_column_blob(select_stmt, 10),
+                .rdlength = sqlite3_column_bytes(select_stmt, 10),
+            };
+            if (record_to_cache(&records[n], &record) < 0) break; // Out of memory
+            n++;
+        }
+        if (n < record_count) {
+            cache_free_records(records, n);
+            break;
+        }
+
+        cache_entry_insert(c, &q, records, record_count, trust, kind, prefetched, has_soa ? soa_name : NULL);
+
+        // Inserting used the time left as the entry's TTL, so put the original back (if it was actually inserted)
+        cache_entry *e = (cache_entry *)cache_entry_lookup(c, &q);
+        if (e && e->records == records) {
+            e->ttl = ttl;
+            loaded++;
+        }
+    }
+
+    const bool failed = step_status != SQLITE_DONE && step_status != SQLITE_ROW;
+    if (failed) log_db_error();
+    sqlite3_finalize(select_stmt);
+    return failed ? -1 : loaded;
+}
 
 // HASHING
 // Returns the hash of a DNS question (case-insensitive name + type + class)
@@ -501,7 +698,7 @@ static bool walk_cname_chain(cache *c, const dns_question *q, char *end, const s
         if (ttl && (!*ttl || cname->ttl < *ttl)) *ttl = cname->ttl;
         double fraction = (double)(cname->expires_at - now_seconds()) / cname->ttl;
         if (min_ttl_fraction && fraction < *min_ttl_fraction) *min_ttl_fraction = fraction;
-        
+
         rdata_name(cname->records->rdata, cname->records->rdlength, key.name, sizeof key.name);
         cname = cache_entry_lookup(c, &key);
         (*count)++;
