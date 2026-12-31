@@ -15,6 +15,7 @@
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,10 @@
 #define POPULAR_CAPACITY 300
 #define REFETCH_THRESHOLD_SECS 5
 #define EXPIRING_THRESHOLD 0.1
+
+// Only resolves through this server, so a webpage can check whether its visitor is using it
+#define CHECK_NAME "check.raphaelwreford.dev"
+#define CHECK_TARGET "raphaelwreford.dev" // Name whose records are given for CHECK_NAME
 
 static bool verbose = false; // Whether to log every query, which costs throughput
 
@@ -60,6 +65,13 @@ static int make_error(const dns_packet *query, const uint8_t rcode, uint8_t *out
     fail.rcode = rcode;
     fail.an_count = fail.ns_count = fail.ar_count = 0;
     return create_dns_packet(out, out_size, &fail);
+}
+
+// Renames p's answers that belong to from, so they belong to to instead
+static void rename_answers(dns_packet *p, const char *from, const char *to) {
+    for (int i = 0; i < p->an_count; i++) {
+        if (strcasecmp(p->answers[i].name, from) == 0) strcpy(p->answers[i].name, to);
+    }
 }
 
 // SOCKET SETUP
@@ -135,11 +147,14 @@ static void fail_query(const int sock, pending_query *q, const int rcode, const 
         q = parent;
     }
 
+    dns_question question = q->original;
+    if (q->alias[0]) strcpy(question.name, q->alias);
+
     // Blocked CNAMEs also end up here, but they've already been logged
-    if (!q->background_refresh && rcode == DNS_RCODE_SERVFAIL) log_query(OUTCOME_FAILED, &q->original, detail, &q->client, now_nanos() - q->start_time, verbose);
+    if (!q->background_refresh && rcode == DNS_RCODE_SERVFAIL) log_query(OUTCOME_FAILED, &question, detail, &q->client, now_nanos() - q->start_time, verbose);
 
     uint8_t buf[BUF_SIZE];
-    const dns_packet p = {.id = q->client_id, .rd = 1, .qd_count = 1, .question = q->original};
+    const dns_packet p = {.id = q->client_id, .rd = 1, .qd_count = 1, .question = question};
     const int n = make_error(&p, rcode, buf, sizeof buf);
     if (!q->background_refresh && n > 0) { sendto(sock, buf, n, 0, (struct sockaddr *)&q->client, q->client_len); }
     pending_remove(q);
@@ -293,6 +308,11 @@ static void handle_client(int sock, int sock_up, cache *c, popular_counts *qc, b
         ssize_t response_length = 0;
         bool prefetch = false;
 
+        // What to look up, which is only different from the client's question for CHECK_NAME
+        dns_question lookup = packet.question;
+        const bool is_check = strcasecmp(packet.question.name, CHECK_NAME) == 0;
+        if (is_check) strcpy(lookup.name, CHECK_TARGET);
+
         // Ignore packets marked as responses
         if (packet.qr == 1) {
             free_dns_packet(&packet);
@@ -322,6 +342,23 @@ static void handle_client(int sock, int sock_up, cache *c, popular_counts *qc, b
             }
         }
 
+        else if (strcasecmp(packet.question.name, "dns.raphaelwreford.dev") == 0 && packet.question.type == DNS_TYPE_TXT) {
+            dns_packet reply = {0};
+            reply.question = packet.question;
+            reply.id = packet.id;
+            reply.qr = 1;
+            reply.qd_count = 1;
+            reply.rd = packet.rd;
+            reply.ra = 1;
+            reply.aa = 1;
+
+            if (add_txt_answer_record(&packet.question, &reply, "%s", "You are using RaphDNS! :)") < 0) response_length = -1;
+            else response_length = write_reply(response_buf, client_limit(&packet), reply);
+            free_dns_packet(&reply);
+
+            if (response_length > 0) log_query(OUTCOME_LOCAL, &packet.question, NULL, &client, now_nanos() - start_time, verbose);
+        }
+
         else if (blocklist_contains(packet.question.name, bl)) {
             response_length = make_error(&packet, DNS_RCODE_NXDOMAIN, response_buf, sizeof response_buf);
             log_query(OUTCOME_BLOCKED, &packet.question, NULL, &client, now_nanos() - start_time, verbose);
@@ -335,7 +372,7 @@ static void handle_client(int sock, int sock_up, cache *c, popular_counts *qc, b
             bool prefetched = false;
 
             if (status == LOCAL_NOT_FOUND) {
-                popular_counts_increment(qc, &packet.question);
+                popular_counts_increment(qc, &lookup);
             }
 
             if (status > LOCAL_NOT_FOUND) {
@@ -352,7 +389,8 @@ static void handle_client(int sock, int sock_up, cache *c, popular_counts *qc, b
                 response_length = -1;
             }
 
-            else if (cache_lookup(c, &packet.question, &cached, &prefetched, true)) { // Cache exists
+            else if (cache_lookup(c, &lookup, &cached, &prefetched, true)) { // Cache exists
+                if (is_check) rename_answers(&cached, CHECK_TARGET, packet.question.name);
                 dns_packet reply = cached;
                 reply.qr = 1;
                 reply.id = packet.id;
@@ -362,7 +400,7 @@ static void handle_client(int sock, int sock_up, cache *c, popular_counts *qc, b
                 reply.ra = 1;
                 reply.aa = 0;
 
-                if (cache_lookup_ttl_fraction_remaining(c, &packet.question) <= EXPIRING_THRESHOLD && !pending_find_question(&packet.question) && packet.rd != 0) { // Expiring soon
+                if (cache_lookup_ttl_fraction_remaining(c, &lookup) <= EXPIRING_THRESHOLD && !pending_find_question(&lookup) && packet.rd != 0) { // Expiring soon
                     prefetch = true;
                 }
                 // Checked here too, as the blocklist may have changed since the entry was saved to the database
@@ -389,7 +427,8 @@ static void handle_client(int sock, int sock_up, cache *c, popular_counts *qc, b
             } else if (pending_find_client(&client, packet.id)) {
                 log_query(OUTCOME_DUPLICATE, &packet.question, "already resolving", &client, now_nanos() - start_time, verbose);
             } else { // Not cached: start resolving
-                pending_query new_query = {.client = client, .client_id = packet.id, .client_len = client_len, .client_limit = client_limit(&packet), .question = packet.question, .start_time = start_time};
+                pending_query new_query = {.client = client, .client_id = packet.id, .client_len = client_len, .client_limit = client_limit(&packet), .question = lookup, .start_time = start_time};
+                if (is_check) strcpy(new_query.alias, packet.question.name);
                 int query_id = pending_add(&new_query);
 
                 if (query_id < 0) {
@@ -416,7 +455,7 @@ static void handle_client(int sock, int sock_up, cache *c, popular_counts *qc, b
         if (response_length > 0) {
             sendto(sock, response_buf, response_length, 0, (struct sockaddr *)&client, client_len);
             if (prefetch) {
-                start_background_refresh(c, sock_up, &packet.question);
+                start_background_refresh(c, sock_up, &lookup);
             }
         }
         free_dns_packet(&packet);
@@ -487,6 +526,10 @@ static void handle_upstream(const int sock_up, const int sock, cache *c, blockli
 
         else if (step == RESOLVE_DONE) {
             resolver_add_cnames(q, &reply);
+            if (q->alias[0]) {
+                rename_answers(&reply, q->original.name, q->alias);
+                strcpy(reply.question.name, q->alias);
+            }
             strip_opt(&reply);
             reply.id = q->client_id;
             reply.rd = 1;

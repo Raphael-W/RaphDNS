@@ -91,6 +91,8 @@ int parse_dns_packet(const uint8_t *buf, size_t buf_size, dns_packet *p);
 int create_dns_packet(uint8_t *buf, size_t buf_size, const dns_packet *p);
 void free_dns_packet(dns_packet *p);
 void free_records(dns_record *records, uint16_t count);
+__attribute__((format(printf, 3, 4)))
+int add_txt_answer_record(dns_question *q, dns_packet *p, const char *fmt, ...);
 
 // PRINTING
 void print_dns_packet(const dns_packet *p);

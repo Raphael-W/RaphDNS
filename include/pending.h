@@ -28,6 +28,7 @@ typedef struct pending_query {
     size_t client_limit;   // Largest UDP response the client accepts
     dns_question question; // Name currently being looked up
     dns_question original; // Name the client asked for
+    char alias[256];       // Name to reply with instead of original's, or empty if they're the same
     time_t expires_at;
     uint64_t start_time;     // When the client's query arrived (monotonic ns), for timing
     bool background_refresh; // Used for refretching popular domains, don't send to client

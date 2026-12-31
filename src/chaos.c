@@ -2,7 +2,6 @@
 #include "packet.h"
 #include "stats.h"
 #include "query_log.h"
-#include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,37 +24,6 @@ static question_compare compare_questions(const dns_question *a, const dns_quest
     if (same_name && !same_type) return DIFFERENT_TYPE;
     if (same_name && same_type) return EQUAL;
     return NOT_EQUAL;
-}
-
-// Appends a TXT record for q to p's answers, with text formatted like printf
-// Returns 0 on success, or -1 if the text is over 255 bytes or memory couldn't be allocated
-__attribute__((format(printf, 3, 4)))
-static int add_txt_answer_record(dns_question *q, dns_packet *p, const char *fmt, ...) {
-    char txt[256];
-    va_list args;
-    va_start(args, fmt);
-    const int n = vsnprintf(txt, sizeof txt, fmt, args);
-    va_end(args);
-    if (n < 0 || n > 255) return -1;
-    const size_t txt_len = (size_t)n;
-
-    dns_record *new_records = realloc(p->answers, (p->an_count + 1) * sizeof (dns_record));
-    if (!new_records) return -1;
-    p->answers = new_records;
-
-    dns_record *r = &p->answers[p->an_count];
-    strcpy(r->name, q->name);
-    r->class = q->class;
-    r->type = DNS_TYPE_TXT;
-    r->ttl = 0;
-
-    r->rdlength = txt_len + 1;
-    r->rdata = malloc(txt_len + 1);
-    if (!r->rdata) return -1;
-    r->rdata[0] = txt_len;
-    memcpy(r->rdata + 1, txt, txt_len);
-    p->an_count++;
-    return 0;
 }
 
 // Fills reply with the answer to a CHAOS class query (version.server, id.server, stats.server, all.stats.server)

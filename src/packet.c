@@ -1,5 +1,6 @@
 #include "packet.h"
 
+#include <stdarg.h>
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
@@ -429,6 +430,36 @@ void free_dns_packet(dns_packet *p) {
     p->answers = NULL;
     p->authority = NULL;
     p->additional = NULL;
+}
+
+// Appends a TXT record for q to p's answers, with text formatted like printf
+// Returns 0 on success, or -1 if the text is over 255 bytes or memory couldn't be allocated
+int add_txt_answer_record(dns_question *q, dns_packet *p, const char *fmt, ...) {
+    char txt[256];
+    va_list args;
+    va_start(args, fmt);
+    const int n = vsnprintf(txt, sizeof txt, fmt, args);
+    va_end(args);
+    if (n < 0 || n > 255) return -1;
+    const size_t txt_len = (size_t)n;
+
+    dns_record *new_records = realloc(p->answers, (p->an_count + 1) * sizeof (dns_record));
+    if (!new_records) return -1;
+    p->answers = new_records;
+
+    dns_record *r = &p->answers[p->an_count];
+    strcpy(r->name, q->name);
+    r->class = q->class;
+    r->type = DNS_TYPE_TXT;
+    r->ttl = 0;
+
+    r->rdlength = txt_len + 1;
+    r->rdata = malloc(txt_len + 1);
+    if (!r->rdata) return -1;
+    r->rdata[0] = txt_len;
+    memcpy(r->rdata + 1, txt, txt_len);
+    p->an_count++;
+    return 0;
 }
 
 // PRINTING
