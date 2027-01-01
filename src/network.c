@@ -342,23 +342,6 @@ static void handle_client(int sock, int sock_up, cache *c, popular_counts *qc, b
             }
         }
 
-        else if (strcasecmp(packet.question.name, CHECK_NAME) == 0 && packet.question.type == DNS_TYPE_TXT) {
-            dns_packet reply = {0};
-            reply.question = packet.question;
-            reply.id = packet.id;
-            reply.qr = 1;
-            reply.qd_count = 1;
-            reply.rd = packet.rd;
-            reply.ra = 1;
-            reply.aa = 1;
-
-            if (add_txt_answer_record(&packet.question, &reply, "%s", "You are using RaphDNS! :)") < 0) response_length = -1;
-            else response_length = write_reply(response_buf, client_limit(&packet), reply);
-            free_dns_packet(&reply);
-
-            if (response_length > 0) log_query(OUTCOME_LOCAL, &packet.question, NULL, &client, now_nanos() - start_time, verbose);
-        }
-
         else if (blocklist_contains(packet.question.name, bl)) {
             response_length = make_error(&packet, DNS_RCODE_NXDOMAIN, response_buf, sizeof response_buf);
             log_query(OUTCOME_BLOCKED, &packet.question, NULL, &client, now_nanos() - start_time, verbose);
