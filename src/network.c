@@ -342,7 +342,7 @@ static void handle_client(int sock, int sock_up, cache *c, popular_counts *qc, b
             }
         }
 
-        else if (strcasecmp(packet.question.name, "dns.raphaelwreford.dev") == 0 && packet.question.type == DNS_TYPE_TXT) {
+        else if (strcasecmp(packet.question.name, CHECK_NAME) == 0 && packet.question.type == DNS_TYPE_TXT) {
             dns_packet reply = {0};
             reply.question = packet.question;
             reply.id = packet.id;
