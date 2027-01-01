@@ -310,7 +310,7 @@ static void handle_client(int sock, int sock_up, cache *c, popular_counts *qc, b
 
         // What to look up, which is only different from the client's question for CHECK_NAME
         dns_question lookup = packet.question;
-        const bool is_check = strcasecmp(packet.question.name, CHECK_NAME) == 0;
+        const bool is_check = strcasecmp(packet.question.name, CHECK_NAME) == 0 && (packet.question.type == DNS_TYPE_A || packet.question.type == DNS_TYPE_AAAA);
         if (is_check) strcpy(lookup.name, CHECK_TARGET);
 
         // Ignore packets marked as responses
