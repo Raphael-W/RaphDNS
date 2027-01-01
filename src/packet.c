@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
 
 #define MAX_NAME_ENTRIES 64
 
@@ -128,7 +129,7 @@ static void write_name(bit_writer *w, const char *in) {
         }
         write_bits(w, len, 8);
         for (size_t i = 0; i < len; i++) {
-            write_bits(w, (uint8_t)in[i], 8);
+            write_bits(w, tolower((unsigned char)in[i]), 8);
         }
         in += len;
         if (*in == '.') in++;
